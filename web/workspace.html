@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>x² SuperAgent · 项目工作台</title>
+<link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body id="workspace-app">
+<aside id="sidebar">
+  <a class="brand" href="/"><img src="/logo.svg" width="42" height="38" alt="x²">SuperAgent</a>
+  <nav aria-label="工作空间">
+    <button data-view="desk"><i data-icon="grid"></i>项目工作台</button>
+    <button data-view="history"><i data-icon="history"></i>任务记录</button>
+    <button data-view="workers"><i data-icon="bot"></i>Worker 列表</button>
+  </nav>
+  <div class="sideTitle">我的项目<button class="iconBtn" data-new aria-label="创建项目" title="创建项目"><i data-icon="plus"></i></button></div>
+  <div id="projectNav"></div>
+  <div class="bottom">
+    <button data-tools><i data-icon="shield"></i>工具与权限</button>
+    <a href="/index.html"><i data-icon="mail"></i>查信演示<i data-icon="arrowUpRight"></i></a>
+    <button id="guide"><i data-icon="help"></i>使用指南</button>
+    <div class="account"><span class="initial">X</span><div><b>本地工作区</b><small>演示账号 A</small></div></div>
+  </div>
+</aside>
+<button id="shade" aria-label="收起侧栏" hidden></button>
+<div class="workspace">
+  <header>
+    <button class="iconBtn" id="toggle" aria-label="切换侧栏"><i data-icon="panel"></i></button>
+    <img class="compactLogo" src="/logo.svg" alt="x²" width="30" height="28">
+    <span class="divide"></span><span class="crumb">工作空间</span><i class="crumb" data-icon="right"></i><b id="pageLabel">项目工作台</b>
+    <button id="connection" title="查看演示环境"><span class="dot"></span><span id="connectionText">正在连接</span></button>
+    <span class="divide"></span><button id="modelSettings" class="secondary" disabled>连接 DeepSeek</button>
+  </header>
+  <main>
+    <div class="heading">
+      <h1 id="title">我的项目</h1><span id="count"></span>
+      <button class="primary" data-new><i data-icon="plus"></i>新建项目</button>
+    </div>
+    <section id="desk">
+      <div id="projects" aria-label="选择项目"></div>
+      <div class="panels">
+        <section class="panel conversation">
+          <div class="bar" id="worker"></div>
+          <div id="chat" role="log" aria-label="任务对话"></div>
+          <div class="controls">
+            <div id="quick">
+              <button data-quick="帮我总结项目邮件"><i data-icon="mail"></i>邮件摘要</button>
+              <button data-quick="根据项目邮件起草一封回复"><i data-icon="pen"></i>起草回复</button>
+              <button data-quick="生成一份项目周报"><i data-icon="chart"></i>项目周报</button>
+            </div>
+            <form id="compose">
+              <textarea id="message" aria-label="输入任务" placeholder="输入任务，交给当前 Worker…" maxlength="600" rows="2"></textarea>
+              <div class="sendRow">
+                <button id="autoMode" type="button" aria-pressed="true" title="自动规划并使用本项目工具"><i data-icon="flow"></i>自主执行<span></span></button>
+                <span id="modelHint">本地工具 · 不发送邮件</span>
+                <button id="send" class="primary" type="submit" aria-label="发送任务" title="发送任务 (Enter)"><i data-icon="send"></i></button>
+              </div>
+            </form>
+          </div>
+        </section>
+        <section class="panel activity">
+          <div class="bar"><i data-icon="activity"></i><h2 id="activityTitle">执行动态</h2><button class="iconBtn" data-tools aria-label="项目工具与权限" title="工具与权限"><i data-icon="shield"></i></button><button class="iconBtn" id="details" aria-label="项目详情" title="项目详情"><i data-icon="info"></i></button></div>
+          <div id="timeline"></div>
+          <button id="historyLink">查看任务记录<i data-icon="right"></i></button>
+        </section>
+      </div>
+    </section>
+    <section id="other" hidden>
+      <div class="filters"><select id="filter" aria-label="筛选项目"></select><select id="status" aria-label="筛选任务状态">
+        <option value="all">全部状态</option><option value="pending">排队中</option><option value="running">执行中</option><option value="completed">已完成</option><option value="stopped">已停止</option><option value="failed">失败</option>
+      </select></div>
+      <div id="records"></div>
+    </section>
+    <div id="error" role="alert" hidden></div>
+  </main>
+</div>
+<dialog id="newProject" aria-labelledby="addTitle">
+  <form id="create">
+    <div class="modalTitle"><h2 id="addTitle">新建项目</h2><button class="iconBtn" data-close type="button" aria-label="关闭"><i data-icon="close"></i></button></div>
+    <label>项目名称<input name="name" required maxlength="32" placeholder="例如，英国渠道拓展" autocomplete="off"></label>
+    <label>项目目标 <small>选填</small><textarea name="goal" rows="3" maxlength="160" placeholder="描述项目的目标或跟进事项…"></textarea></label>
+    <p class="notice"><i data-icon="bot"></i>创建后将自动绑定一位专属 Worker</p>
+    <p id="formError" role="alert"></p>
+    <div class="actions"><button type="button" data-close>取消</button><button class="primary" type="submit">创建项目</button></div>
+  </form>
+</dialog>
+<dialog id="modelDialog" aria-labelledby="modelTitle">
+  <form id="modelForm" autocomplete="off">
+    <div class="modalTitle"><h2 id="modelTitle">连接 DeepSeek</h2><button type="button" class="iconBtn" data-close aria-label="关闭"><i data-icon="close"></i></button></div>
+    <p>所有项目共用 deepseek-flash。新任务只发送当前项目名称、目标、任务和相关邮件，不附带历史问答。默认单次回答。自主执行会发送本工单工具结果，按需统计项目进度，缺少附件时会自动补做。含补做在内每项最多调用模型 7 次，按 API 用量计费。</p>
+    <div id="credentials">
+      <label>DeepSeek API Key<input id="apiKey" type="password" autocomplete="off" spellcheck="false" required maxlength="256" placeholder="仅在此处粘贴密钥"></label>
+      <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">在 DeepSeek 官方平台创建 API Key ↗</a>
+      <p class="notice">验证时只查询模型列表。密钥只保存在本机服务内存里，断开连接或停止服务后清除。</p>
+    </div>
+    <p id="disconnectNote" class="notice" hidden>断开将终止未完成的模型任务，并恢复本地演示。已提交给 DeepSeek 的请求可能仍会计费。</p>
+    <p id="modelError" role="alert"></p>
+    <div class="actions"><button type="button" data-close>取消</button><button id="applyModel" class="primary" type="submit">验证并连接</button></div>
+  </form>
+</dialog>
+<dialog id="toolsDialog" aria-labelledby="toolsTitle">
+  <form id="toolsForm">
+    <div class="modalTitle"><h2 id="toolsTitle">工具与权限</h2><button type="button" class="iconBtn" data-close aria-label="关闭"><i data-icon="close"></i></button></div>
+    <p id="toolsScope"></p>
+    <div id="toolList"></div>
+    <p id="policyNote">权限仅控制本项目的工具调用。提交给模型的任务文字、项目名和目标不受此设置影响。</p>
+    <div class="actions"><button type="button" data-close>取消</button><button class="primary" id="saveTools">保存权限</button></div>
+  </form>
+</dialog>
+<dialog id="info" aria-labelledby="infoTitle">
+  <div class="modalTitle"><h2 id="infoTitle"></h2><button class="iconBtn" data-close aria-label="关闭"><i data-icon="close"></i></button></div>
+  <div id="description"></div>
+  <div id="infoFiles"></div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

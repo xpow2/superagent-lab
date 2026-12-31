@@ -1,0 +1,5 @@
+{
+  "version": "v1", "ticketId": "t01", "workerId": "mail01",
+  "epoch": 1, "seq": 1, "state": "done", "at": "2026-12-28T09:00:01Z",
+  "summary": "客户希望下周演示产品"
+}
