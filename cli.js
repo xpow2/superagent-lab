@@ -2,7 +2,6 @@ import {existsSync,readFileSync,writeFileSync,mkdirSync} from 'node:fs'
 import {join} from 'node:path'
 import {execFileSync} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
-import {serve} from './server.js'
 
 if(process.env.NODE_ENV==='production')throw Error('仅供本机演示使用')
 const local=join(import.meta.dirname,'.local')
@@ -32,6 +31,7 @@ if(command==='stop'){
   if(!existsSync(join(import.meta.dirname,'ds-core/src/app/store.ts')))
     throw Error('请先运行 git submodule update --init 和 npm ci')
   const {openWorkspace}=await import('./workspace.js')
+  const {serve}=await import('./server.js')
   if(!existsSync(local)){
     mkdirSync(local,{mode:0o700})
     if(process.platform==='win32'){

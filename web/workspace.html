@@ -29,7 +29,7 @@
     <img class="compactLogo" src="/logo.svg" alt="x²" width="30" height="28">
     <span class="divide"></span><span class="crumb">工作空间</span><i class="crumb" data-icon="right"></i><b id="pageLabel">项目工作台</b>
     <button id="connection" title="查看演示环境"><span class="dot"></span><span id="connectionText">正在连接</span></button>
-    <span class="divide"></span><button id="modelSettings" class="secondary" disabled>连接 DeepSeek</button>
+    <span class="divide"></span><button id="modelSettings" class="secondary" disabled>模型设置</button>
   </header>
   <main>
     <div class="heading">
@@ -48,11 +48,24 @@
               <button data-quick="根据项目邮件起草一封回复"><i data-icon="pen"></i>起草回复</button>
               <button data-quick="生成一份项目周报"><i data-icon="chart"></i>项目周报</button>
             </div>
+            <div class="memoryBar">
+              <select id="memoryMode" aria-label="本单记忆模式" aria-describedby="memoryHint">
+                <option value="project">项目模式</option><option value="isolated">独立测试</option>
+                <option value="blank">完全空白测试</option><option value="compare">自动对照测试</option>
+              </select>
+              <span id="memoryHint"></span>
+              <button type="button" id="showComparison" hidden>对照报告</button>
+              <button type="button" id="showMemory" disabled>项目记忆</button>
+            </div>
             <form id="compose">
               <textarea id="message" aria-label="输入任务" placeholder="输入任务，交给当前 Worker…" maxlength="600" rows="2"></textarea>
               <div class="sendRow">
                 <button id="autoMode" type="button" aria-pressed="true" title="自动规划并使用本项目工具"><i data-icon="flow"></i>自主执行<span></span></button>
                 <span id="modelHint">本地工具 · 不发送邮件</span>
+                <select id="callLimit" aria-label="本单模型调用次数" hidden>
+                  <option value="default">模型 · 最多 10 次</option>
+                  <option value="unlimited">本单不限次数 · 按量计费</option>
+                </select>
                 <button id="send" class="primary" type="submit" aria-label="发送任务" title="发送任务 (Enter)"><i data-icon="send"></i></button>
               </div>
             </form>
@@ -61,19 +74,53 @@
         <section class="panel activity">
           <div class="bar"><i data-icon="activity"></i><h2 id="activityTitle">执行动态</h2><button class="iconBtn" data-tools aria-label="项目工具与权限" title="工具与权限"><i data-icon="shield"></i></button><button class="iconBtn" id="details" aria-label="项目详情" title="项目详情"><i data-icon="info"></i></button></div>
           <div id="timeline"></div>
-          <button id="historyLink">查看任务记录<i data-icon="right"></i></button>
+          <div class="projectActions">
+            <button id="historyLink">查看任务记录<i data-icon="right"></i></button>
+            <button id="clearProject" disabled><i data-icon="trash"></i>清空项目</button>
+          </div>
         </section>
       </div>
     </section>
     <section id="other" hidden>
       <div class="filters"><select id="filter" aria-label="筛选项目"></select><select id="status" aria-label="筛选任务状态">
-        <option value="all">全部状态</option><option value="pending">排队中</option><option value="running">执行中</option><option value="completed">已完成</option><option value="stopped">已停止</option><option value="failed">失败</option>
+        <option value="all">全部状态</option><option value="pending">排队中</option><option value="running">执行中</option><option value="input">待补充</option><option value="approval">待审批</option><option value="completed">已完成</option><option value="stopped">已停止</option><option value="failed">失败</option>
       </select></div>
       <div id="records"></div>
     </section>
     <div id="error" role="alert" hidden></div>
   </main>
 </div>
+<dialog id="compareDialog" aria-labelledby="compareTitle">
+  <div class="modalTitle"><h2 id="compareTitle">记忆对照报告</h2><button class="iconBtn" data-close aria-label="关闭"><i data-icon="close"></i></button></div>
+  <p class="memoryNote">同一请求、同一模型，先执行带记忆组，再执行独立组。两组均禁用历史统计，不回写记忆。耗时从开始执行计，包含等待审批的时间。</p>
+  <div id="compareList" aria-live="polite"></div>
+</dialog>
+<dialog id="memoryDialog" aria-labelledby="memoryTitle">
+  <div class="modalTitle"><h2 id="memoryTitle">项目记忆</h2><button class="iconBtn" data-close aria-label="关闭"><i data-icon="close"></i></button></div>
+  <p class="memoryNote">项目模式只向所选模型提供相关记忆，当前任务优先。冲突、过期和已替代的记录暂停使用。独立测试只保留本单记录。</p>
+  <div class="memoryTools">
+    <input type="search" id="memorySearch" aria-label="搜索项目记忆" placeholder="搜索客户、字段或来源">
+    <button class="secondary" id="newMemory">新增事实</button>
+  </div>
+  <p role="alert" id="memoryError"></p>
+  <form id="memoryEditor" hidden>
+    <div class="modelRow">
+      <label>对象<input id="memorySubject" required maxlength="48" placeholder="本项目 或 客户名称"></label>
+      <label>字段<input id="memoryField" required maxlength="32" placeholder="例如，联系人"></label>
+    </div>
+    <label>记忆内容<input id="memoryValue" required maxlength="160" placeholder="请勿填写密钥、密码等敏感信息"></label>
+    <label>有效至 <small>含当日，按 UTC 计算。留空表示长期有效</small><input id="memoryExpires" type="date"></label>
+    <div class="actions"><button type="button" id="cancelMemory">取消</button><button class="primary" type="submit">保存记忆</button></div>
+  </form>
+  <div id="memoryList" aria-live="polite"></div>
+</dialog>
+<dialog id="clearDialog" aria-labelledby="clearTitle" aria-describedby="clearScope clearWarning">
+  <div class="modalTitle"><h2 id="clearTitle">清空当前项目？</h2><button class="iconBtn" data-close aria-label="关闭"><i data-icon="close"></i></button></div>
+  <p id="clearScope"></p>
+  <p id="clearWarning">将永久删除本项目的任务对话、执行与审查记录、草稿、附件和全部项目记忆。保留项目、目标、示例邮件、Worker 和权限设置。其他项目和已下载的文件不受影响。</p>
+  <p id="clearError" role="alert"></p>
+  <div class="actions"><button data-close autofocus>取消</button><button id="confirmClear" class="primary">确认清空</button></div>
+</dialog>
 <dialog id="newProject" aria-labelledby="addTitle">
   <form id="create">
     <div class="modalTitle"><h2 id="addTitle">新建项目</h2><button class="iconBtn" data-close type="button" aria-label="关闭"><i data-icon="close"></i></button></div>
@@ -86,16 +133,40 @@
 </dialog>
 <dialog id="modelDialog" aria-labelledby="modelTitle">
   <form id="modelForm" autocomplete="off">
-    <div class="modalTitle"><h2 id="modelTitle">连接 DeepSeek</h2><button type="button" class="iconBtn" data-close aria-label="关闭"><i data-icon="close"></i></button></div>
-    <p>所有项目共用 deepseek-flash。新任务只发送当前项目名称、目标、任务和相关邮件，不附带历史问答。默认单次回答。自主执行会发送本工单工具结果，按需统计项目进度，缺少附件时会自动补做。含补做在内每项最多调用模型 7 次，按 API 用量计费。</p>
-    <div id="credentials">
-      <label>DeepSeek API Key<input id="apiKey" type="password" autocomplete="off" spellcheck="false" required maxlength="256" placeholder="仅在此处粘贴密钥"></label>
-      <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">在 DeepSeek 官方平台创建 API Key ↗</a>
-      <p class="notice">验证时只查询模型列表。密钥只保存在本机服务内存里，断开连接或停止服务后清除。</p>
+    <div class="modalTitle"><h2 id="modelTitle">模型设置</h2><button type="button" class="iconBtn" data-close aria-label="关闭"><i data-icon="close"></i></button></div>
+    <p id="modelProject"></p>
+    <div class="modelRow">
+      <label>设置范围<select id="modelScope"><option value="project">仅当前项目</option><option value="default">工作台默认</option></select></label>
+      <label>模型服务<select id="modelProvider">
+        <option value="inherit">沿用工作台默认</option>
+        <option value="deepseek">DeepSeek</option>
+        <option value="openai">OpenAI GPT</option>
+        <option value="qwen">通义千问</option>
+        <option value="compatible">其他兼容接口</option>
+        <option value="local">本地演示</option>
+      </select></label>
     </div>
-    <p id="disconnectNote" class="notice" hidden>断开将终止未完成的模型任务，并恢复本地演示。已提交给 DeepSeek 的请求可能仍会计费。</p>
+    <p id="scopeNote" class="notice"></p>
+    <label id="modelIdField">模型 ID<input id="modelId" spellcheck="false" required maxlength="128" placeholder="填写服务商提供的模型 ID"></label>
+    <label id="endpointField">API 基础地址<input id="baseUrl" type="url" required spellcheck="false" maxlength="256" placeholder="https://api.example.com/v1"></label>
+    <p id="endpointNote"></p>
+    <div id="drillNote" hidden>
+      <label>故障测试场景 <select id="draftFault"><option value="schedule">擅自确认下周演示</option><option value="commitment">未经授权承诺供样</option><option value="arbitration">禁止寄样与日期仲裁</option><option value="dual">语义与日期双仲裁</option><option value="targeted">定向返工与三项仲裁</option><option value="incremental">局部返工与指令仲裁</option></select></label>
+      <p class="notice">德国经销商开发 · 新工单不引用历史问答、不用本地模板、不发送邮件。首审副本注入草稿错误和日期缺失。双仲裁会核对返工草稿中的确认条件、下周演示意向和清单跟进日期。定向返工另在审查副本中加入虚构型号、错误发送状态和写作指令，返工后对同一份清单独立核对实体和发送状态。局部返工只允许模型修改定位到的问题行和单元格，复核时检查用户指定的试用备注。若未自然出现争议，将单独模拟相应的错误报告，保留原判并用真实模型复核。</p>
+    </div>
+    <p id="resumeNote" class="notice" hidden></p>
+    <div id="credentials">
+      <label>API Key<input id="apiKey" type="password" autocomplete="off" spellcheck="false" required maxlength="256" placeholder="仅在此处粘贴对应服务商的密钥"></label>
+      <p>验证只查询模型列表。密钥只在本机服务内存中保留，断开或重启后需要重新输入。</p>
+    </div>
+    <p id="usageNote">新任务会将项目名称、目标、本次输入和相关工具结果发给所选服务。项目模式还会提供相关记忆。独立测试禁用记忆和历史统计，完全空白测试同时排除项目名称、目标和样例。对照测试将运行两张计费工单。按 API 用量计费，开启「自主执行」后可选择本单调用上限。</p>
+    <p id="disconnectNote" class="notice" hidden>断开会终止该连接的未完成任务，保留模型设置。已提交的请求可能继续计费。</p>
     <p id="modelError" role="alert"></p>
-    <div class="actions"><button type="button" data-close>取消</button><button id="applyModel" class="primary" type="submit">验证并连接</button></div>
+    <div class="actions">
+      <button type="button" data-close>取消</button>
+      <button id="applyModel" class="primary" type="submit">验证并连接</button>
+      <button type="submit" id="disconnectModel" formnovalidate hidden>断开连接</button>
+    </div>
   </form>
 </dialog>
 <dialog id="toolsDialog" aria-labelledby="toolsTitle">
@@ -104,7 +175,17 @@
     <p id="toolsScope"></p>
     <div id="toolList"></div>
     <p id="policyNote">权限仅控制本项目的工具调用。提交给模型的任务文字、项目名和目标不受此设置影响。</p>
-    <div class="actions"><button type="button" data-close>取消</button><button class="primary" id="saveTools">保存权限</button></div>
+    <div class="actions"><button type="button" id="startDrill" hidden>故障注入测试</button><button type="button" data-close>取消</button><button class="primary" id="saveTools">保存权限</button></div>
+  </form>
+</dialog>
+<dialog id="supplyDialog" aria-labelledby="supplyTitle">
+  <form id="supplyForm" autocomplete="off">
+    <div class="modalTitle"><h2 id="supplyTitle">补充本次任务资料</h2><button class="iconBtn" data-close type="button" aria-label="关闭"><i data-icon="close"></i></button></div>
+    <p id="supplyTask"></p>
+    <label><span id="supplyPrompt"></span><textarea id="supplyText" rows="6" maxlength="1000" required placeholder="请输入本次所需资料，最多 1000 字"></textarea></label>
+    <p id="supplyNote" class="notice"></p>
+    <p id="supplyError" role="alert"></p>
+    <div class="actions"><button type="button" data-close>稍后补充</button><button class="primary" type="submit" id="sendSupply">提交并继续</button></div>
   </form>
 </dialog>
 <dialog id="info" aria-labelledby="infoTitle">
