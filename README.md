@@ -2,6 +2,8 @@
 
 一个项目对应一个 Worker。DS Core 管理工单和任务状态，Worker 根据工具结果调整计划，完成后检查草稿、表格和跟进日期。项目数据保存在本机 SQLite。
 
+[四个仓库接入开发计划](docs/integration-plan.md) 介绍邮件、经销商调研、附件与跟进提醒、模型路由的接入顺序和验收标准。文中规划的外部能力尚未完成联调。
+
 ## 快速启动
 
 准备 Git、Node.js 24 和 npm。在终端执行以下命令，`--recurse-submodules` 会拉取锁定版本的 [DS Core](https://github.com/deepseek-ai/dsh-superagent-prototype/tree/8c32a9dc5d72c033816c6a8110b37f40cf94fba4)。
