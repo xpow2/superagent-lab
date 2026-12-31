@@ -5,19 +5,13 @@
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
-    "setup": "node cli.js setup",
-    "demo": "node cli.js demo",
-    "test": "node --experimental-transform-types --test --test-concurrency=1 test/*.test.js",
+    "test": "node --experimental-transform-types --test test/workspace.test.js",
     "start": "node --experimental-transform-types cli.js start",
     "status": "node cli.js status",
-    "stop": "node cli.js stop",
-    "backup": "node cli.js backup"
+    "stop": "node cli.js stop"
   },
   "dependencies": {
-    "pg": "8.23.1",
-    "pg-boss": "12.43.0"
-  },
-  "devDependencies": {
-    "@embedded-postgres/windows-x64": "16.16.0-beta.19"
+    "@deepseek-ai/schemastery": "3.18.5-alpha.1",
+    "zod": "4.4.3"
   }
 }

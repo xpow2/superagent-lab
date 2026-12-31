@@ -53,16 +53,21 @@ test('一个项目固定绑定一个 Worker，重启保留暂停状态、派工�
   assert.equal(tasks()[0].state,'stopped')
 })
 
-test('工作台只允许本机演示账号 A 操作，保留原查信入口',async t=>{
+test('工作台只允许本机演示账号 A 操作，首页和旧书签都进入工作台',async t=>{
   const ws=database(t).db
-  const server=await serve(null,0,ws)
+  const server=await serve(ws,0)
   t.after(()=>server.close())
   const origin='http://127.0.0.1:'+server.address().port
   const post=(path,body,cookie='')=>fetch(origin+path,{method:'POST',headers:{origin,cookie,'x-lab':'demo'},body})
   const login=async id=>(await post('/session/'+id)).headers.get('set-cookie').split(';')[0]
-  assert.match(await (await fetch(origin)).text(),/x² SuperAgent/)
-  assert.match(await (await fetch(origin+'/index.html')).text(),/在会话里总结邮件/)
+  const home=await (await fetch(origin)).text()
+  assert.match(home,/x² SuperAgent/)
+  assert.match(home,/工具与权限/)
+  assert.doesNotMatch(home,/查信演示|demo\.js/)
+  assert.equal(await (await fetch(origin+'/index.html')).text(),home)
   const a=await login('A'),b=await login('B')
+  assert.equal((await post('/summary','{}',a)).status,404)
+  assert.equal((await fetch(origin+'/demo.js',{headers:{cookie:a}})).status,404)
   const list=cookie=>fetch(origin+'/workspace/projects',{headers:{cookie}})
   assert.equal((await list('')).status,403)
   assert.equal((await list(b)).status,403)
@@ -87,7 +92,7 @@ test('模型密钥仅用于官方接口，限制到连接浏览器，任务上�
   const ws=database(t).db
   const secret='mock-token-for-testing'
   const calls=[]
-  const server=await serve(null,0,ws,async(url,options)=>{
+  const server=await serve(ws,0,async(url,options)=>{
     assert.equal(options.redirect,'error')
     if(options.headers.Authorization!=='Bearer '+secret)
       return new Response('do not expose this body',{status:401})
@@ -237,7 +242,7 @@ test('本地多步任务于步骤之间暂停，重启恢复，下载草稿和�
   assert.equal(first().run.steps[2].file,'回复草稿.txt')
   assert.match(ws.file(1,id,2).content,/规格书/)
   assert.doesNotMatch(ws.file(1,id,3).content,/法国/)
-  const server=await serve(null,0,ws)
+  const server=await serve(ws,0)
   t.after(()=>server.close())
   const origin='http://127.0.0.1:'+server.address().port
   const login=async who=>(await fetch(origin+'/session/'+who,{method:'POST',headers:{origin,'x-lab':'demo'}})).headers.get('set-cookie').split(';')[0]

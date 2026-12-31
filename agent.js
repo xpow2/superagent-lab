@@ -1,4 +1,6 @@
-import {requireThat} from './contracts.js'
+export function requireThat(ok,code){
+  if(!ok)throw Object.assign(new Error(code),{code})
+}
 
 const string={type:'string'}
 const fields=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false})

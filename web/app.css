@@ -11,12 +11,12 @@ svg{display:block;flex-shrink:0}
 i{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;font-style:normal}
 .icon{width:18px;height:18px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .iconBtn{width:30px;height:30px;border-radius:7px;color:#78859a;flex:none}
-.iconBtn:hover,.bottom a:hover,.bottom button:hover{color:var(--blue);background:#f1f5ff}
+.iconBtn:hover,.bottom button:hover{color:var(--blue);background:#f1f5ff}
 #sidebar{position:fixed;inset:0 auto 0 0;background:white;border-right:1px solid var(--line);width:var(--side);display:flex;flex-direction:column;z-index:8;overflow:auto;padding:0 15px}
 .brand{height:78px;flex:none;padding:0 6px;font:700 20px 'Segoe UI',sans-serif;letter-spacing:-.8px;gap:6px}
 .brand img{width:40px}
 nav{display:grid;gap:6px;margin:15px 0 22px}
-nav button,#projectNav button,.bottom a,.bottom button{justify-content:flex-start;text-align:left;color:#546076;gap:13px;width:100%;height:44px;border-radius:9px;padding:0 14px;font-weight:500}
+nav button,#projectNav button,.bottom button{justify-content:flex-start;text-align:left;color:#546076;gap:13px;width:100%;height:44px;border-radius:9px;padding:0 14px;font-weight:500}
 nav button .icon,.bottom .icon{width:19px;height:19px}
 nav button:hover,#projectNav button:hover{background:#f5f7fc}
 nav button.active{background:#ebf0ff;color:#2c54ed;font-weight:600}
@@ -27,8 +27,6 @@ nav button.active{background:#ebf0ff;color:#2c54ed;font-weight:600}
 .cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 #projectNav .icon{width:17px;height:17px;color:var(--accent);fill:var(--tint);stroke-width:1.65}
 .bottom{padding-top:18px;font-size:13px}
-.bottom a i:last-child{margin-left:auto;color:#8894a8}
-.bottom a i:last-child svg{width:15px}
 .account{display:flex;align-items:center;gap:11px;margin-top:14px;padding:19px 10px 23px;border-top:1px solid var(--line)}
 .initial{display:grid;place-items:center;background:linear-gradient(145deg,#6988ff,#294aea);color:white;border-radius:50%;height:36px;width:36px;font-weight:650;font-size:16px}
 small{color:var(--muted);font-size:12px;font-weight:400}

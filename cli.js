@@ -1,11 +1,11 @@
-import {backup, running, stop, admin, local} from './db.js'
-import {existsSync,readFileSync,writeFileSync} from 'node:fs'
+import {existsSync,readFileSync,writeFileSync,mkdirSync} from 'node:fs'
 import {join} from 'node:path'
+import {execFileSync} from 'node:child_process'
 import {setTimeout as wait} from 'node:timers/promises'
-import {open} from './lab.js'
-import {event,A} from './contracts.js'
 import {serve} from './server.js'
 
+if(process.env.NODE_ENV==='production')throw Error('仅供本机演示使用')
+const local=join(import.meta.dirname,'.local')
 const command=process.argv[2]
 const marker=join(local,'server.pid')
 function serverPid(){
@@ -14,63 +14,50 @@ function serverPid(){
   if(!Number.isSafeInteger(pid)||pid<1)return 0
   try{process.kill(pid,0);return pid}catch{return 0}
 }
+
 if(command==='stop'){
   if(serverPid()){
     writeFileSync(marker,'stop')
     for(let i=0;i<50 && readFileSync(marker,'utf8')==='stop';i++)await wait(100)
-    if(readFileSync(marker,'utf8')!=='0')throw Error('请先关闭正在使用的演示窗口。')
+    if(readFileSync(marker,'utf8')!=='0')throw Error('服务未正常停止，请检查启动窗口。')
   }
-  stop()
-  console.log('本机实验库已关闭。')
-}else if(command==='backup'){
-  if(serverPid())throw Error('演示正在运行。请先执行 npm run stop 和 npm run setup。')
-  await backup()
+  console.log('工作台已停止。')
 }else if(command==='status'){
-  if(!running())console.log('数据库已停止。执行 npm start 可重新启动。')
-  else console.log(await admin('superagent_lab',async c=>(await c.query("select current_setting('server_version') as postgres, inet_server_addr() as host,inet_server_port() as port,count(*) as tasks from lab.task")).rows[0]))
-}else if(['setup','demo','start'].includes(command)){
-  if(command==='start' && serverPid()){
-    console.log('本机演示正在运行  http://127.0.0.1:4173')
+  console.log(serverPid()?'工作台运行中 http://127.0.0.1:4173':'工作台已停止。')
+}else if(command==='start'){
+  if(serverPid()){
+    console.log('工作台已在运行 http://127.0.0.1:4173')
     process.exit(0)
   }
-  const lab=await open()
-  let workspace
-  let ownsServer=false
+  if(!existsSync(join(import.meta.dirname,'ds-core/src/app/store.ts')))
+    throw Error('请先运行 git submodule update --init 和 npm ci')
+  const {openWorkspace}=await import('./workspace.js')
+  if(!existsSync(local)){
+    mkdirSync(local,{mode:0o700})
+    if(process.platform==='win32'){
+      const sid=execFileSync('whoami.exe',['/user','/fo','csv','/nh'],{encoding:'utf8',windowsHide:true}).match(/S-1-[0-9-]+/)[0]
+      execFileSync('icacls.exe',[local,'/inheritance:r','/grant:r','*'+sid+':(OI)(CI)F','*S-1-5-18:(OI)(CI)F'],{windowsHide:true})
+    }
+  }
+  const workspace=openWorkspace(join(local,'projects.sqlite'))
+  let server,timer
   try{
-    if(command==='setup')console.log('已就绪：PostgreSQL 16 · pg-boss · 模拟账号 A 和 B')
-    if(command==='demo'){
-      const r=await lab.submit(A,event)
-      while(await lab.workOnce()){}
-      console.log(JSON.stringify(await lab.read(A,r.id,'c1'),null,2))
-    }
-    if(command==='start'){
-      const {openWorkspace}=await import('./workspace.js')
-      workspace=openWorkspace(join(local,'projects.sqlite'))
-      const server=await serve(lab,4173,workspace)
-      const workTimer=setInterval(()=>{
-        try{workspace.tick()}catch(e){console.error('DS Core:',e.message)}
-      },800)
-      writeFileSync(marker,String(process.pid))
-      ownsServer=true
-      console.log('SuperAgent 本机演示  http://127.0.0.1:4173  |  Ctrl+C 结束演示')
-      let active=false
-      const shutdown=()=>{clearInterval(workTimer);clearInterval(timer);server.close()}
-      const timer=setInterval(async()=>{
-        if(active)return
+    server=await serve(workspace)
+    writeFileSync(marker,String(process.pid))
+    console.log('x² SuperAgent http://127.0.0.1:4173  |  Ctrl+C 结束演示')
+    const shutdown=()=>{clearInterval(timer);server.close()}
+    timer=setInterval(()=>{
+      try{
         if(readFileSync(marker,'utf8')==='stop')return shutdown()
-        active=true
-        try{await lab.workOnce()}catch(e){console.error(e.message)}
-        finally{active=false}
-      },1200)
-      await new Promise(resolve=>{
-        server.once('close',resolve)
-        process.once('SIGINT',shutdown)
-        process.once('SIGTERM',shutdown)
-      })
-    }
+        workspace.tick()
+      }catch(e){console.error('DS Core:',e.message)}
+    },800)
+    process.once('SIGINT',shutdown)
+    process.once('SIGTERM',shutdown)
+    await new Promise(resolve=>server.once('close',resolve))
   }finally{
-    workspace?.close()
-    await lab.close()
-    if(ownsServer)writeFileSync(marker,'0')
+    clearInterval(timer)
+    workspace.close()
+    if(server)writeFileSync(marker,'0')
   }
 }else throw Error('unknown command')

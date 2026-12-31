@@ -1,9 +1,8 @@
 import {randomUUID} from 'node:crypto'
-import {Engine, key} from '../dsh-superagent-prototype/src/core/index.ts'
-import {Store} from '../dsh-superagent-prototype/src/app/store.ts'
-import {requireThat} from './contracts.js'
+import {Engine, key} from './ds-core/src/core/index.ts'
+import {Store} from './ds-core/src/app/store.ts'
 import {model} from './deepseek.js'
-import {advance,assessTool,catalog,completePlan,fixedArgs,hasDelivery,localReport,nextTool,requiredTools,reviewDue,toolError} from './agent.js'
+import {advance,assessTool,catalog,completePlan,fixedArgs,hasDelivery,localReport,nextTool,requiredTools,requireThat,reviewDue,toolError} from './agent.js'
 
 const examples = [
   ['德国经销商开发','筛选德国工业球阀经销商，跟进样品试用和采购反馈。','经销商希望下周安排产品演示，并提前收到球阀规格书。'],

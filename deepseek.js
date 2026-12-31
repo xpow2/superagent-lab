@@ -1,5 +1,4 @@
-import {requireThat} from './contracts.js'
-import {toolSpec} from './agent.js'
+import {requireThat,toolSpec} from './agent.js'
 
 export const model='deepseek-flash'
 const messages={
