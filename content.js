@@ -28,7 +28,8 @@ export const openaiTiers={
 const oaSizes={square:'1024x1024',portrait:'1024x1536',landscape:'1536x1024'}
 const OA='https://api.openai.com/v1/'
 const messages={
-  CONTENT_KEY:'服务商拒绝了密钥，请检查 .env.content 中的密钥。',
+  CONTENT_KEY:'服务商拒绝了密钥，请检查 .env.content 中的密钥是否完整。',
+  CONTENT_FORBIDDEN:'密钥有效，但无权使用这个模型。OpenAI 的图片和视频模型可能需要先完成组织验证。',
   CONTENT_CREDIT:'服务商账户余额或额度不足。',
   CONTENT_LIMITED:'服务商请求过于频繁，请稍后重新提交。',
   CONTENT_INPUT:'服务商不接受这组参数，请检查模型设置。',
@@ -52,7 +53,7 @@ async function json(request,url,options){
     try{return await response.json()}catch{fail('CONTENT_RESPONSE')}
   }
   await response.body?.cancel().catch(()=>{})
-  fail(({400:'CONTENT_INPUT',401:'CONTENT_KEY',402:'CONTENT_CREDIT',403:'CONTENT_KEY',422:'CONTENT_INPUT',429:'CONTENT_LIMITED'})[response.status]||'CONTENT_FAILED')
+  fail(({400:'CONTENT_INPUT',401:'CONTENT_KEY',402:'CONTENT_CREDIT',403:'CONTENT_FORBIDDEN',422:'CONTENT_INPUT',429:'CONTENT_LIMITED'})[response.status]||'CONTENT_FAILED')
 }
 
 // Only follow queue URLs on fal's own host, so a response cannot redirect the key elsewhere.
