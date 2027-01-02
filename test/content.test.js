@@ -129,6 +129,30 @@ test('档位决定模型，只有支持的视频模型才传画幅',async()=>{
   assert.equal(openContent({X2_CONTENT_TIER:'unknown'}).tier,'balanced')
 })
 
+test('没有 fal.ai 时改用硅基流动：图片直接返回，视频提交后查询状态',async()=>{
+  const {calls,request}=provider([
+    [/siliconflow\.cn\/v1\/images\/generations$/,()=>reply(200,{images:[{url:'https://sc-maas.oss.example.com/kolors.png'}]})],
+    [/siliconflow\.cn\/v1\/video\/submit$/,()=>reply(200,{requestId:'sf-1'})],
+    [/siliconflow\.cn\/v1\/video\/status$/,(()=>{let n=0;return ()=>reply(200,n++?{status:'Succeed',results:{videos:[{url:'https://sc-maas.oss.example.com/wan.mp4'}]}}:{status:'InQueue'})})()]
+  ])
+  const content=openContent({SILICONFLOW_KEY:'sf-test-key'},{request,interval:1})
+  assert.equal(content.provider,'siliconflow')
+  assert.match(content.detail('image'),/硅基流动 · Kwai-Kolors\/Kolors · 均衡档/)
+  const image=await content.image({prompt:'valve',size:'portrait'})
+  assert.equal(calls[0].headers.Authorization,'Bearer sf-test-key')
+  assert.deepEqual(JSON.parse(calls[0].body),{model:'Kwai-Kolors/Kolors',prompt:'valve',image_size:'768x1024',batch_size:1})
+  assert.deepEqual(image.media,[{kind:'image',url:'https://sc-maas.oss.example.com/kolors.png'}])
+  const video=await content.video({prompt:'valve turning',aspect:'9:16'})
+  assert.deepEqual(JSON.parse(calls[1].body),{model:'Wan-AI/Wan2.2-T2V-A14B',prompt:'valve turning',image_size:'720x1280'})
+  assert.deepEqual(calls.slice(2).map(c=>JSON.parse(c.body)),[{requestId:'sf-1'},{requestId:'sf-1'}])
+  assert.match(video.file.content,/请求号 sf-1/)
+  assert.doesNotMatch(image.file.content+video.file.content,/sf-test-key/)
+  assert.equal(openContent({FAL_KEY:'a',SILICONFLOW_KEY:'b'}).provider,'fal')
+  assert.equal(openContent({FAL_KEY:'a',SILICONFLOW_KEY:'b',X2_CONTENT_PROVIDER:'siliconflow'}).provider,'siliconflow')
+  const failed=openContent({SILICONFLOW_KEY:'k'},{request:async(url)=>String(url).endsWith('submit')?reply(200,{requestId:'x'}):reply(200,{status:'Failed',reason:'nsfw'}),interval:1})
+  await assert.rejects(failed.video({prompt:'p',aspect:'16:9'}),{code:'CONTENT_FAILED'})
+})
+
 test('本地规则生成海报：先审批再计费，审批框显示服务商和模型，完成后可下载清单和查看图片',async t=>{
   const {calls,request}=provider(falImage())
   const fixture=database(t,openContent({FAL_KEY:'fal-test-key'},{request,interval:1}))

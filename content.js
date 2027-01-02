@@ -10,6 +10,15 @@ export const tiers={
   performance:{label:'性能',image:'fal-ai/flux-pro/v1.1',video:'fal-ai/kling-video/v2.1/master/text-to-video',videoAspect:true}
 }
 const sizes={square:'square_hd',portrait:'portrait_16_9',landscape:'landscape_16_9'}
+// SiliconFlow (siliconflow.cn) is the fallback: new accounts get free credit.
+export const sfTiers={
+  economy:{image:'black-forest-labs/FLUX.1-schnell',video:'Wan-AI/Wan2.2-T2V-A14B'},
+  balanced:{image:'Kwai-Kolors/Kolors',video:'Wan-AI/Wan2.2-T2V-A14B'},
+  performance:{image:'black-forest-labs/FLUX.1-dev',video:'Wan-AI/Wan2.2-T2V-A14B'}
+}
+const sfSizes={square:'1024x1024',portrait:'768x1024',landscape:'1024x768'}
+const sfVideoSizes={'16:9':'1280x720','9:16':'720x1280','1:1':'960x960'}
+const SF='https://api.siliconflow.cn/v1/'
 const messages={
   CONTENT_KEY:'服务商拒绝了密钥，请检查 .env.content 中的密钥。',
   CONTENT_CREDIT:'服务商账户余额或额度不足。',
@@ -59,6 +68,21 @@ async function falQueue({key,request,model,input,signal,timeoutMs,interval}){
   return {request:job.request_id,output:await json(request,result,{headers,signal}),ms:Date.now()-started}
 }
 
+async function sfVideo({key,request,model,input,signal,timeoutMs,interval}){
+  const headers={Authorization:'Bearer '+key,'Content-Type':'application/json'}
+  const started=Date.now()
+  const job=await json(request,SF+'video/submit',{method:'POST',headers,body:JSON.stringify({model,...input}),signal})
+  const id=job?.requestId
+  if(typeof id!=='string'||!id)fail('CONTENT_RESPONSE')
+  for(;;){
+    const state=await json(request,SF+'video/status',{method:'POST',headers,body:JSON.stringify({requestId:id}),signal})
+    if(state?.status==='Succeed')return {request:id,output:state.results,ms:Date.now()-started}
+    if(!['InQueue','InProgress'].includes(state?.status))fail('CONTENT_FAILED')
+    if(Date.now()-started>timeoutMs)fail('CONTENT_TIMEOUT')
+    await wait(interval,undefined,{signal})
+  }
+}
+
 function listing(title,lines){return {name:title+'.txt',content:lines.join('\n')+'\n'}}
 
 // Keys come from the server's environment only. They never reach the model, the page or a log.
@@ -68,16 +92,26 @@ export function openContent(env={},{request=fetch,interval=4000}={}){
   if(env.X2_FAL_IMAGE_MODEL)tier.image=env.X2_FAL_IMAGE_MODEL
   if(env.X2_FAL_VIDEO_MODEL){tier.video=env.X2_FAL_VIDEO_MODEL;tier.videoAspect=env.X2_FAL_VIDEO_ASPECT==='1'}
   for(const id of [tier.image,tier.video])requireThat(/^[a-z0-9][a-z0-9._/-]{2,120}$/i.test(id),'INVALID_INPUT')
-  const fal=env.FAL_KEY?.trim()||'',pixabay=env.PIXABAY_KEY?.trim()||''
-  const who={search:pixabay?'Pixabay':'演示素材',image:fal?'fal.ai':'演示',video:fal?'fal.ai':'演示'}
+  const pixabay=env.PIXABAY_KEY?.trim()||''
+  // fal.ai first, then SiliconFlow. X2_CONTENT_PROVIDER picks one when both keys are set.
+  const keys={fal:env.FAL_KEY?.trim()||'',siliconflow:env.SILICONFLOW_KEY?.trim()||''}
+  const chosen=keys[env.X2_CONTENT_PROVIDER]?env.X2_CONTENT_PROVIDER:keys.fal?'fal':keys.siliconflow?'siliconflow':''
+  const fal=chosen==='fal'?keys.fal:'',sf=chosen==='siliconflow'?keys.siliconflow:''
+  const sfTier={...sfTiers[tierName]}
+  if(env.X2_SF_IMAGE_MODEL)sfTier.image=env.X2_SF_IMAGE_MODEL
+  if(env.X2_SF_VIDEO_MODEL)sfTier.video=env.X2_SF_VIDEO_MODEL
+  for(const id of [sfTier.image,sfTier.video])requireThat(/^[a-z0-9][a-z0-9._/-]{2,120}$/i.test(id),'INVALID_INPUT')
+  const vendor=fal?'fal.ai':sf?'硅基流动':'演示'
+  const who={search:pixabay?'Pixabay':'演示素材',image:vendor,video:vendor}
   return {
     tier:tierName,
-    live:{search:!!pixabay,image:!!fal,video:!!fal},
+    provider:chosen||'demo',
+    live:{search:!!pixabay,image:!!chosen,video:!!chosen},
     label:'素材 '+who.search+' · 生成 '+who.image+' · '+tiers[tierName].label+'档',
     detail(kind){
       if(kind==='search')return pixabay?'Pixabay 免费素材库，按关键词检索，不计费。':'演示素材，不联网。'
-      if(!fal)return '演示模式，不联网、不计费。'
-      return 'fal.ai · '+tier[kind]+' · '+tiers[tierName].label+'档 · 按次计费，以服务商账单为准。'
+      if(!chosen)return '演示模式，不联网、不计费。'
+      return vendor+' · '+(fal?tier:sfTier)[kind]+' · '+tiers[tierName].label+'档 · 按次计费，以服务商账单为准。'
     },
     async search({query,kind},{signal}={}){
       const q=clip(query,100)
@@ -104,7 +138,19 @@ export function openContent(env={},{request=fetch,interval=4000}={}){
     },
     async image({prompt,size},{signal}={}){
       const text=clip(prompt,800)
-      if(!fal)return {result:'演示图片 · 未调用服务商\n'+text,file:listing('图片结果',['演示模式，没有生成真实图片。','提示词 '+text])}
+      if(!chosen)return {result:'演示图片 · 未调用服务商\n'+text,file:listing('图片结果',['演示模式，没有生成真实图片。','提示词 '+text])}
+      if(sf){
+        const started=Date.now()
+        const out=await json(request,SF+'images/generations',{method:'POST',signal,
+          headers:{Authorization:'Bearer '+sf,'Content-Type':'application/json'},
+          body:JSON.stringify({model:sfTier.image,prompt:text,image_size:sfSizes[size],batch_size:1})})
+        const url=out?.images?.[0]?.url||out?.data?.[0]?.url
+        if(!https(url))fail('CONTENT_RESPONSE')
+        const ms=Date.now()-started
+        return {result:'图片已生成 · 硅基流动 '+sfTier.image+' · 用时 '+Math.round(ms/1000)+' 秒\n'+text,
+          file:listing('图片结果',['服务商 硅基流动','模型 '+sfTier.image,'用时 '+ms+' 毫秒','提示词 '+text,'图片 '+url,'链接为临时地址，请尽快下载保存。']),
+          media:[{kind:'image',url}]}
+      }
       const {request:id,output,ms}=await falQueue({key:fal,request,model:tier.image,signal,timeoutMs:180000,interval,
         input:{prompt:text,image_size:sizes[size],num_images:1}})
       const url=output?.images?.[0]?.url
@@ -115,7 +161,16 @@ export function openContent(env={},{request=fetch,interval=4000}={}){
     },
     async video({prompt,aspect},{signal}={}){
       const text=clip(prompt,1200)
-      if(!fal)return {result:'演示视频 · 未调用服务商\n'+text,file:listing('视频结果',['演示模式，没有生成真实视频。','提示词 '+text])}
+      if(!chosen)return {result:'演示视频 · 未调用服务商\n'+text,file:listing('视频结果',['演示模式，没有生成真实视频。','提示词 '+text])}
+      if(sf){
+        const {request:id,output,ms}=await sfVideo({key:sf,request,model:sfTier.video,signal,timeoutMs:900000,interval:interval*2,
+          input:{prompt:text,image_size:sfVideoSizes[aspect]}})
+        const url=output?.videos?.[0]?.url
+        if(!https(url))fail('CONTENT_RESPONSE')
+        return {result:'视频已生成 · 硅基流动 '+sfTier.video+' · 用时 '+Math.round(ms/1000)+' 秒\n'+text,
+          file:listing('视频结果',['服务商 硅基流动','模型 '+sfTier.video,'请求号 '+id,'用时 '+ms+' 毫秒','提示词 '+text,'视频 '+url,'链接为临时地址，请尽快下载保存。']),
+          media:[{kind:'video',url}]}
+      }
       const {request:id,output,ms}=await falQueue({key:fal,request,model:tier.video,signal,timeoutMs:900000,interval:interval*2,
         input:{prompt:text,...(tier.videoAspect&&{aspect_ratio:aspect})}})
       const url=output?.video?.url

@@ -1,6 +1,6 @@
 # 内容生成接入说明
 
-Worker 可以检索素材库、生成图片和短视频。生成能力全部来自第三方服务，本仓库只有适配代码和测试：素材来自 Pixabay，图片和视频通过 fal.ai 调用各家模型。
+Worker 可以检索素材库、生成图片和短视频。生成能力全部来自第三方服务，本仓库只有适配代码和测试：素材来自 Pixabay，图片和视频通过 fal.ai 或硅基流动调用各家模型。
 
 ## 怎么用
 
@@ -19,6 +19,7 @@ Worker 可以检索素材库、生成图片和短视频。生成能力全部来�
 | 演示 | 不建 `.env.content` | 返回演示结果，不联网、不计费 |
 | 只接素材库 | 填 `PIXABAY_KEY` | 真实检索 Pixabay，生成仍为演示 |
 | 全部接入 | 再填 `FAL_KEY` | 真实生成图片和视频，按次计费 |
+| 用硅基流动 | 填 `SILICONFLOW_KEY`，不填 `FAL_KEY` | 用硅基流动生成，新用户有免费额度 |
 
 复制 `content.env.example` 为 `.env.content`，填写后重启工作台。启动窗口会显示当前接入的服务。
 
@@ -32,7 +33,9 @@ Worker 可以检索素材库、生成图片和短视频。生成能力全部来�
 | balanced 均衡（默认） | `fal-ai/flux/dev` | `fal-ai/minimax/hailuo-02/standard/text-to-video` |
 | performance 性能 | `fal-ai/flux-pro/v1.1` | `fal-ai/kling-video/v2.1/master/text-to-video` |
 
-模型 ID 和参数以 fal.ai 模型页为准，上线前需要逐个核对。可以用 `X2_FAL_IMAGE_MODEL`、`X2_FAL_VIDEO_MODEL` 覆盖。价格以服务商账单为准，测试时先小额充值。
+硅基流动三档的图片分别用 `black-forest-labs/FLUX.1-schnell`、`Kwai-Kolors/Kolors`、`black-forest-labs/FLUX.1-dev`，视频都用 `Wan-AI/Wan2.2-T2V-A14B`，可用 `X2_SF_IMAGE_MODEL`、`X2_SF_VIDEO_MODEL` 覆盖。视频接口是 `video/submit` 提交、`video/status` 查询。
+
+模型 ID 和参数以 fal.ai、硅基流动官网为准，上线前需要逐个核对。可以用 `X2_FAL_IMAGE_MODEL`、`X2_FAL_VIDEO_MODEL` 覆盖。价格以服务商账单为准，测试时先小额充值。
 
 ## 执行方式
 
