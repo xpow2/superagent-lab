@@ -2,7 +2,8 @@ import {randomUUID} from 'node:crypto'
 import {Engine, key} from './ds-core/src/core/index.ts'
 import {Store} from './ds-core/src/app/store.ts'
 import {model} from './deepseek.js'
-import {advance,assessTool,catalog,completePlan,fixedArgs,hasDelivery,localReport,nextTool,requiredTools,requireThat,reviewDue,toolError} from './agent.js'
+import {advance,assessTool,catalog,completeExternal,completePlan,externalArgs,externalTool,fixedArgs,hasDelivery,localReport,nextTool,requiredTools,requireThat,reviewDue,toolError} from './agent.js'
+import {contentError,demoContent} from './content.js'
 
 const examples = [
   ['德国经销商开发','筛选德国工业球阀经销商，跟进样品试用和采购反馈。','经销商希望下周安排产品演示，并提前收到球阀规格书。'],
@@ -42,10 +43,13 @@ function preview(p, task, history) {
     '\n3. 列出待核实信息与责任人，确认后再跟进。\n当前仅生成本地计划，未查询外部资料或发送消息。'
 }
 
-export function openWorkspace(path) {
+export function openWorkspace(path,{content=demoContent()}={}) {
+  let closed=false
   const store=new Store(path)
   const db=store.db
   const online=new Map()
+  // Provider calls in flight, by operation id. Stopping a ticket aborts its calls.
+  const generating=new Map()
   db.exec(String.raw`
     CREATE TABLE IF NOT EXISTS x2_project (
       worker INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,6 +70,14 @@ export function openWorkspace(path) {
       tool TEXT NOT NULL,
       mode TEXT NOT NULL CHECK (mode IN ('ask','deny')),
       PRIMARY KEY(worker,tool)
+    );
+    CREATE TABLE IF NOT EXISTS x2_content_job (
+      id TEXT PRIMARY KEY,
+      ticket TEXT NOT NULL REFERENCES x2_job(ticket),
+      step INTEGER NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('running','done','failed')),
+      result TEXT, at TEXT NOT NULL,
+      UNIQUE(ticket,step)
     );
   `)
   const list=()=>db.prepare('SELECT * FROM x2_project ORDER BY worker').all()
@@ -112,6 +124,7 @@ export function openWorkspace(path) {
         store.afterCommit(()=>{
           online.get(ticket.id)?.controller.abort()
           online.delete(ticket.id)
+          for(const job of generating.values())if(job.ticket===ticket.id)job.controller.abort()
         })
       }
     },
@@ -154,6 +167,24 @@ export function openWorkspace(path) {
         finish(ticket,{state:'failed',summary:'本地服务已重启。请检查用量后重新提交，未自动重试。'})
     }
   })
+  // A paid request interrupted by a restart may still be billed. Report it, never resubmit it.
+  store.atomic(()=>{
+    db.prepare("UPDATE x2_content_job SET state='failed',result=? WHERE state='running'")
+      .run(JSON.stringify({message:'服务重启时生成尚未完成。为避免重复计费没有自动重试，请到服务商后台核对。'}))
+  })
+  const contentOf=db.prepare('SELECT * FROM x2_content_job WHERE ticket=? AND step=?')
+  function settle(id,state,result){
+    if(closed)return
+    store.atomic(()=>db.prepare("UPDATE x2_content_job SET state=?,result=? WHERE id=? AND state='running'").run(state,JSON.stringify(result),id))
+  }
+  function dispatch({id,ticket,tool,args}){
+    const controller=new AbortController()
+    generating.set(id,{ticket,controller})
+    Promise.resolve().then(()=>externalTool(tool).execute(args,{content,signal:controller.signal}))
+      .then(output=>settle(id,'done',output),e=>settle(id,'failed',{message:controller.signal.aborted?'已停止，服务商处可能仍在运行。':contentError(e)}))
+      .catch(e=>console.error('内容生成:',e.message))
+      .finally(()=>generating.delete(id))
+  }
   function snapshot() {
     return list().map(p=>({...p,tasks:jobs(p.worker).map(t=>{
       const a=t.assignments.at(-1)
@@ -239,6 +270,32 @@ export function openWorkspace(path) {
       return p.worker
     })
   }
+  // Fix the arguments in the transaction, then call the provider after commit. Later ticks read the outcome.
+  function generate(t,run,step,call,{p,save,progress,failed,resetTurn}){
+    const index=run.steps.indexOf(step)
+    const op=contentOf.get(t.id,index)
+    if(!op){
+      let args
+      try{args=externalArgs(run,{project:p,task:t},call)}
+      catch(e){
+        if(e.code!=='BAD_TOOL')throw e
+        return failed(toolError(e.code))
+      }
+      const id=randomUUID()
+      db.prepare("INSERT INTO x2_content_job VALUES(?,?,?,?,?,'running',NULL,?)").run(id,t.id,index,step.tool,JSON.stringify(args),new Date().toISOString())
+      progress('正在执行 · '+step.title+' · 等待服务商返回')
+      return store.afterCommit(()=>dispatch({id,ticket:t.id,tool:step.tool,args}))
+    }
+    if(op.state==='running')return
+    const output=JSON.parse(op.result)
+    if(op.state==='failed')return failed(step.label+'失败。'+output.message)
+    completeExternal(run,step.tool,output)
+    if(!run.approval)run.audit.push({tool:step.tool,decision:'allowed',at:step.at})
+    delete run.approval
+    save()
+    progress('已执行 '+run.steps.filter(s=>s.result).length+'/'+run.steps.length+' · '+step.title)
+    if(online.has(t.id))resetTurn()
+  }
   function execute(worker,t,tasks){
     const run=runFor(t.id)
     const job=online.get(t.id)
@@ -297,6 +354,8 @@ export function openWorkspace(path) {
       if(policy==='ask'){
         if(!run.approval){
           run.approval={id:randomUUID(),tool,description:catalog().find(item=>item.name===tool).description,at:new Date().toISOString()}
+          const detail=externalTool(tool)?.detail?.(content)
+          if(detail)run.approval.detail=detail
           run.audit.push({tool,decision:'pending',at:run.approval.at})
           save()
           progress('等待审批 · '+step.label)
@@ -347,6 +406,7 @@ export function openWorkspace(path) {
       if(Object.hasOwn(stats,state))stats[state]++
     }
     const call=fixed?{name:tool,args:fixed}:job?.result
+    if(step&&!review&&externalTool(tool))return generate(t,run,step,call,{p,save,progress,failed,resetTurn})
     let result
     try{
       result=advance(run,{project:p,task:run.baseDate?{...t,createdAt:run.baseDate}:t,stats},call,review)
@@ -383,8 +443,10 @@ export function openWorkspace(path) {
       })
     }
   }
-  return {snapshot,change,tick,disconnect,file,tools,close(){
+  return {snapshot,change,tick,disconnect,file,tools,content:content.label,close(){
+    closed=true
     for(const job of online.values())job.controller.abort()
+    for(const job of generating.values())job.controller.abort()
     online.clear()
     store.close()
   }}

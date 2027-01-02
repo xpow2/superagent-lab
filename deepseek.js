@@ -58,9 +58,11 @@ export async function connectDeepSeek(apiKey,request=fetch){
         if(turn.tool==='plan_work')chat[0].content+=' 计划须包含所有必需工具。先读资料，再计算，最后保存文件。仅在用户要求统计时才使用 task_stats。'
         if(turn.tool==='review_plan')chat[0].content+=' 按已取得的资料决定接下来做什么。只列剩余工具，可增删或调整顺序。保留用户要求的交付物，不重复已完成的操作。总计最多 5 步。'
         if(turn.tool==='save_draft')chat[0].content+=' 主题和正文统一使用用户指定语言或收件方所在地区的商务语言，单行主题，完整正文。缺失署名用占位符。'
+        if(turn.tool==='search_assets')chat[0].content+=' query 用 2 至 5 个英文关键词描述画面主体，不写品牌名或人名。kind 按用户要的素材类型选 photo 或 video。'
+        if(['generate_image','generate_video'].includes(turn.tool))chat[0].content+=' prompt 用英文写，具体描述主体、场景、风格、构图、光线'+(turn.tool==='generate_video'?'和镜头运动':'')+'。只使用项目资料里有的产品信息，不编造参数、价格或认证，不写真实人物姓名、他人商标或画面中的大段文字。按用户描述的用途选尺寸或画幅。'
         if(turn.tool==='export_csv')chat[0].content+=' 每个单元格用字符串，列数保持一致。跟进清单要包含可执行事项和状态，已有跟进日期时将该日期按 YYYY-MM-DD 写入数据行。'
         if(turn.retry)chat[0].content+=' 上次验收提示：'+turn.retry
-      }else chat[0].content+=' 根据已经完成的工具结果用纯文本汇总。用户要求总结邮件时写明邮件要点。列出实际跟进日期、已生成的文件和待确认项。下载入口由工作台展示，无需评论链接是否可用。不编造已执行的外部动作。'
+      }else chat[0].content+=' 根据已经完成的工具结果用纯文本汇总。用户要求总结邮件时写明邮件要点。列出实际跟进日期、已生成的文件和待确认项。下载入口由工作台展示，无需评论链接是否可用。不编造已执行的外部动作。图片、视频和素材只按工具结果说明，注明是演示结果还是服务商生成。'
     }else chat[0].content+=' 请以可直接使用的纯文本回答。'
     chat.push({role:'user',content:text})
     try{

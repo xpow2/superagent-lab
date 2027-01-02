@@ -5,7 +5,7 @@
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
-    "test": "node --experimental-transform-types --test test/workspace.test.js",
+    "test": "node --experimental-transform-types --test test/workspace.test.js test/content.test.js",
     "start": "node --experimental-transform-types cli.js start",
     "status": "node cli.js status",
     "stop": "node cli.js stop"

@@ -86,9 +86,12 @@ function setAuto(on){
 const isAuto=()=>$('autoMode').getAttribute('aria-pressed')==='true'
 $('autoMode').onclick=()=>setAuto(!isAuto())
 
+const safeUrl=url=>typeof url==='string'&&/^https:\/\/[^\s"'<>]+$/.test(url)
 function files(t,worker){
   const links=t.run?.steps.map((s,i)=>s.file?`<a href="/workspace/file/${worker}/${t.id}/${i}" download>${icon('download')}${escape(s.file)}</a>`:'').join('')
-  return links?'<div class="files">'+links+'</div>':''
+  const media=t.state==='completed'?(t.run?.steps||[]).flatMap(s=>(s.media||[]).filter(m=>safeUrl(m.url)).map(m=>
+    `<a href="${escape(m.url)}" target="_blank" rel="noopener noreferrer">${icon('right')}查看${m.kind==='video'?'视频':'图片'}</a>`)).join(''):''
+  return links||media?'<div class="files">'+links+media+'</div>':''
 }
 function recovery(t){
   if(t.state!=='failed'||t.model==='local'||!t.run?.steps.length||t.run.blocked)return ''
@@ -106,6 +109,7 @@ function approvalBox(t){
   return `<div class="approvalBox" role="group" aria-label="工具审批">
     <strong>${icon('shield')}等待审批 · ${escape(step.label)}</strong>
     <p>${escape(a.description)} 本次授权只对当前工单的这一次操作有效。</p>
+    ${a.detail?`<p><small>${escape(a.detail)}</small></p>`:''}
     <div><button class="secondary" data-decision="reject" data-id="${t.id}" data-approval="${a.id}">拒绝并停止</button>
     <button class="primary" data-decision="allow" data-id="${t.id}" data-approval="${a.id}">允许一次</button></div></div>`
 }

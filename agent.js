@@ -6,11 +6,17 @@ const string={type:'string'}
 const fields=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false})
 // Trusted server modules register handlers. Clients can only tighten a project's policy.
 const registry=new Map()
-export function registerTool({name,label,description,properties={},policy='ask',execute}){
+export function registerTool({name,label,description,properties={},policy='ask',external=false,detail,validate,execute}){
   valid(typeof name==='string'&&/^[a-z][a-z0-9_]{0,47}$/.test(name)&&!registry.has(name)&&!['plan_work','review_plan'].includes(name))
   valid(['allow','request','ask'].includes(policy)&&typeof execute==='function')
   valid(properties&&typeof properties==='object'&&!Array.isArray(properties))
-  registry.set(name,{name,label:text(label,64),description:text(description,500),properties:structuredClone(properties),policy,execute})
+  valid((!detail||typeof detail==='function')&&(!validate||typeof validate==='function'))
+  registry.set(name,{name,label:text(label,64),description:text(description,500),properties:structuredClone(properties),policy,external,detail,validate,execute})
+}
+// External tools call a provider outside the database transaction. See workspace.js.
+export function externalTool(name){
+  const entry=registry.get(name)
+  return entry?.external?entry:undefined
 }
 export function catalog(){
   return Array.from(registry.values(),({name,label,description,policy})=>({name,label,description,policy}))
@@ -34,8 +40,16 @@ export function requiredTools(title){
   if(/跟进日期|跟进时间|天\s*(?:以)?后.{0,6}跟进|follow.up date/i.test(request))tools.push('followup_date')
   if(/拟稿|(?:起草|草拟|拟写|撰写|写|生成|保存).{0,12}(?:回复|回信|复函|邮件|草稿|确认函)|回复草稿|draft.{0,12}(?:reply|email|response)/i.test(request))tools.push('save_draft')
   if(/(?:导出|生成|保存|制作|整理成|输出|下载|export|create).{0,18}(?:csv|表格|清单|跟进表)|csv\s*(?:跟进)?清单/i.test(request))tools.push('export_csv')
+  for(const [tool,pattern] of contentIntents)if(registry.has(tool)&&pattern.test(request))tools.push(tool)
   return tools
 }
+
+// Paid generation runs only when the user's own instruction asks for it.
+const contentIntents=[
+  ['search_assets',/(?:找|搜|查找|搜索|检索|挑选?).{0,10}(?:素材|图库|照片|配图)|素材库|stock\s*(?:photo|video|footage)/i],
+  ['generate_image',/(?:生成|制作|画|设计|做|出).{0,12}(?:图片|海报|配图|主视觉|插图|封面|banner|poster|image)/i],
+  ['generate_video',/(?:生成|制作|做|剪|拍|出).{0,14}(?:视频|短片|宣传片|video|clip)/i]
+]
 
 // The plan is a proposal. Only insert approved tools, never fabricate their output.
 export function completePlan(run){
@@ -53,6 +67,7 @@ export function hasDelivery(step){
   const file=step.file
   if(step.tool==='save_draft')return file?.name==='回复草稿.txt'&&/^主题：\S[^\n]*\n\n\S/.test(file.content)&&step.result.endsWith(file.content)
   if(step.tool==='export_csv')return file?.name==='项目清单.csv'&&typeof file.content==='string'&&file.content.startsWith('\uFEFF"')&&file.content.includes('\r\n"')
+  if(externalTool(step.tool))return typeof file?.name==='string'&&/\.txt$/.test(file.name)&&typeof file.content==='string'&&file.content.length>0
   return true
 }
 // Reconsider the unfinished part only when the model has a real choice and budget.
@@ -105,6 +120,7 @@ function offlinePlan(task){
   if(/跟进|提醒|天后|日期/.test(task))picks.push('followup_date')
   if(/起草|草稿|回信|回复|写.{0,6}(?:邮件|信)/.test(task))picks.push('save_draft')
   if(/表格|清单|csv|excel|导出/i.test(task))picks.push('export_csv')
+  for(const tool of requiredTools(task))if(externalTool(tool)&&!picks.includes(tool))picks.push(tool)
   if(!picks.length||!picks.some(k=>['read_mail','task_stats'].includes(k)))picks.unshift('project_info')
   return {steps:picks.map(tool=>({tool,title:registry.get(tool).label}))}
 }
@@ -112,6 +128,14 @@ function offlineArgs(name,{project,task},run){
   const get=key=>run.steps.find(s=>s.tool===key)?.result
   const mail=get('read_mail')
   if(name==='followup_date')return fixedArgs(name,task.title)??{days:3}
+  if(externalTool(name)){
+    // Local rules only restate the request. Connect a model for a written prompt.
+    const subject=instruction(task.title).replace(/\s+/g,' ').trim()
+    const topic=[project.name,project.goal,subject].filter(Boolean).map(part=>part.replace(/[。.\s]+$/,'')).join('。')
+    if(name==='search_assets')return {query:subject.slice(0,100),kind:/视频|video/i.test(subject)?'video':'photo'}
+    if(name==='generate_image')return {prompt:topic.slice(0,800),size:/竖|手机|portrait/i.test(subject)?'portrait':/横|banner|宽/i.test(subject)?'landscape':'square'}
+    return {prompt:topic.slice(0,1200),aspect:/竖|抖音|手机|reels|shorts|9:16/i.test(subject)?'9:16':/方形|1:1/.test(subject)?'1:1':'16:9'}
+  }
   const demo=mail?.includes('产品演示')&&mail.includes('规格书')
   if(name==='save_draft')return {subject:demo?'确认产品演示时间及规格书需求':project.name+' · 后续安排',body:
     '您好，\n\n感谢您的来信。'+(demo?
@@ -203,9 +227,30 @@ registerTool({name:'export_csv',label:'生成 CSV 表格',policy:'request',
   }
 })
 
+// Fix the arguments of an external call before it leaves the transaction.
+export function externalArgs(run,context,call){
+  const name=nextTool(run)
+  const tool=externalTool(name)
+  valid(tool&&(!call||call.name===name))
+  const args=call?call.args:offlineArgs(name,context,run)
+  exact(args,Object.keys(tool.properties))
+  tool.validate?.(args)
+  return structuredClone(args)
+}
+// Record the provider's result on the step that requested it.
+export function completeExternal(run,name,output){
+  const step=run.steps.find(s=>!s.result)
+  valid(step?.tool===name&&typeof output?.result==='string'&&output.result.trim())
+  step.result=output.result
+  if(output.file)step.file=output.file
+  if(Array.isArray(output.media))step.media=output.media.filter(m=>/^https:\/\/\S+$/.test(m?.url)).slice(0,5)
+  step.at=new Date().toISOString()
+  return step
+}
+
 function invoke(name,args,context,run){
   const tool=registry.get(name)
-  valid(tool)
+  valid(tool&&!tool.external)
   const keys=Object.keys(tool.properties)
   if(name==='save_draft'||name==='export_csv'){
     valid(args&&typeof args==='object'&&!Array.isArray(args)&&Object.keys(args).every(k=>keys.includes(k)))
