@@ -91,7 +91,9 @@ function files(t,worker){
   const links=t.run?.steps.map((s,i)=>s.file?`<a href="/workspace/file/${worker}/${t.id}/${i}" download>${icon('download')}${escape(s.file)}</a>`:'').join('')
   const media=t.state==='completed'?(t.run?.steps||[]).flatMap(s=>(s.media||[]).filter(m=>safeUrl(m.url)).map(m=>
     `<a href="${escape(m.url)}" target="_blank" rel="noopener noreferrer">${icon('right')}查看${m.kind==='video'?'视频':'图片'}</a>`)).join(''):''
-  return links||media?'<div class="files">'+links+media+'</div>':''
+  const saved=t.state==='completed'?(t.run?.steps||[]).map((s,i)=>s.asset?
+    `<a href="/workspace/asset/${worker}/${t.id}/${i}" target="_blank" rel="noopener">${icon('right')}查看${s.asset.mime.startsWith('video/')?'视频':'图片'}</a>`:'').join(''):''
+  return links||media||saved?'<div class="files">'+links+media+saved+'</div>':''
 }
 function recovery(t){
   if(t.state!=='failed'||t.model==='local'||!t.run?.steps.length||t.run.blocked)return ''

@@ -1,5 +1,6 @@
 import {createServer} from 'node:http'
 import {readFileSync} from 'node:fs'
+import {readFile} from 'node:fs/promises'
 import {randomUUID} from 'node:crypto'
 import {requireThat} from './agent.js'
 import {connectDeepSeek,model,modelError} from './deepseek.js'
@@ -71,6 +72,15 @@ export async function serve(workspace,port=4173,modelRequest){
         res.setHeader('Content-Type',name.endsWith('.csv')?'text/csv; charset=utf-8':'text/plain; charset=utf-8')
         res.setHeader('Content-Disposition',"attachment; filename*=UTF-8''"+encodeURIComponent(name))
         return res.end(content)
+      }
+      const media=action.match(/^asset\/(\d+)\/([a-f0-9-]{1,80})\/([0-4])$/)
+      if(req.method==='GET'&&media){
+        const {name,mime,path}=workspace.asset(Number(media[1]),media[2],Number(media[3]))
+        const data=await readFile(path).catch(()=>null)
+        requireThat(data,'DENIED')
+        res.setHeader('Content-Type',mime)
+        res.setHeader('Content-Disposition',"inline; filename*=UTF-8''"+encodeURIComponent(name))
+        return res.end(data)
       }
       requireThat(req.method==='POST','DENIED')
       const body=await payload(req)

@@ -1,4 +1,6 @@
 import {randomUUID} from 'node:crypto'
+import {mkdirSync,writeFileSync} from 'node:fs'
+import {dirname,join} from 'node:path'
 import {Engine, key} from './ds-core/src/core/index.ts'
 import {Store} from './ds-core/src/app/store.ts'
 import {model} from './deepseek.js'
@@ -50,6 +52,9 @@ export function openWorkspace(path,{content=demoContent()}={}) {
   const online=new Map()
   // Provider calls in flight, by operation id. Stopping a ticket aborts its calls.
   const generating=new Map()
+  // Files returned by a provider (OpenAI images and videos) live next to the database.
+  const assets=join(dirname(path),'content')
+  const kinds={'image/png':'.png','video/mp4':'.mp4'}
   db.exec(String.raw`
     CREATE TABLE IF NOT EXISTS x2_project (
       worker INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -142,6 +147,14 @@ export function openWorkspace(path,{content=demoContent()}={}) {
     project(worker)
     return catalog().map(item=>({...item,mode:permission.get(worker,item.name)?.mode||'default'}))
   }
+  function asset(worker,id,index){
+    project(worker)
+    requireThat(db.prepare('SELECT 1 FROM x2_job WHERE worker=? AND ticket=?').get(worker,id),'DENIED')
+    requireThat(store.tickets.get(id)?.ended?.outcome==='completed','DENIED')
+    const result=runFor(id)?.steps[index]?.asset
+    requireThat(result&&/^[a-f0-9-]{36}\.(?:png|mp4)$/.test(result.file)&&Object.hasOwn(kinds,result.mime),'DENIED')
+    return {name:result.name,mime:result.mime,path:join(assets,result.file)}
+  }
   function file(worker,id,index){
     project(worker)
     requireThat(db.prepare('SELECT 1 FROM x2_job WHERE worker=? AND ticket=?').get(worker,id),'DENIED')
@@ -181,7 +194,18 @@ export function openWorkspace(path,{content=demoContent()}={}) {
     const controller=new AbortController()
     generating.set(id,{ticket,controller})
     Promise.resolve().then(()=>externalTool(tool).execute(args,{content,signal:controller.signal}))
-      .then(output=>settle(id,'done',output),e=>settle(id,'failed',{message:controller.signal.aborted?'已停止，服务商处可能仍在运行。':contentError(e)}))
+      .then(output=>{
+        if(output?.asset){
+          const {name,mime,data}=output.asset
+          requireThat(Object.hasOwn(kinds,mime)&&Buffer.isBuffer(data)&&typeof name==='string','CONTENT_RESPONSE')
+          const file=id+kinds[mime]
+          if(closed)return
+          mkdirSync(assets,{recursive:true,mode:0o700})
+          writeFileSync(join(assets,file),data,{mode:0o600})
+          output={...output,asset:{name,mime,file}}
+        }
+        settle(id,'done',output)
+      },e=>settle(id,'failed',{message:controller.signal.aborted?'已停止，服务商处可能仍在运行。':contentError(e)}))
       .catch(e=>console.error('内容生成:',e.message))
       .finally(()=>generating.delete(id))
   }
@@ -190,7 +214,10 @@ export function openWorkspace(path,{content=demoContent()}={}) {
       const a=t.assignments.at(-1)
       const run=runFor(t.id)
       if(run&&t.ended)delete run.approval
-      if(run)for(const step of run.steps)if(step.file)step.file=t.ended?.outcome==='completed'?step.file.name:null
+      if(run)for(const step of run.steps){
+        if(step.file)step.file=t.ended?.outcome==='completed'?step.file.name:null
+        if(step.asset)step.asset=t.ended?.outcome==='completed'?{name:step.asset.name,mime:step.asset.mime}:null
+      }
       return {id:t.id,title:t.title,created:t.createdAt,started:a.startedAt,updated:t.updatedAt,run,
         model:sourceOf(t),assignment:a.id,state:a.report?.state==='failed'?'failed':t.ended?.outcome || a.state,report:a.report?.summary}
     })}))
@@ -443,7 +470,7 @@ export function openWorkspace(path,{content=demoContent()}={}) {
       })
     }
   }
-  return {snapshot,change,tick,disconnect,file,tools,content:content.label,close(){
+  return {snapshot,change,tick,disconnect,file,asset,tools,content:content.label,close(){
     closed=true
     for(const job of online.values())job.controller.abort()
     for(const job of generating.values())job.controller.abort()

@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
-import {mkdtempSync,rmSync} from 'node:fs'
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {openWorkspace} from '../workspace.js'
@@ -151,6 +151,52 @@ test('没有 fal.ai 时改用硅基流动：图片直接返回，视频提交后
   assert.equal(openContent({FAL_KEY:'a',SILICONFLOW_KEY:'b',X2_CONTENT_PROVIDER:'siliconflow'}).provider,'siliconflow')
   const failed=openContent({SILICONFLOW_KEY:'k'},{request:async(url)=>String(url).endsWith('submit')?reply(200,{requestId:'x'}):reply(200,{status:'Failed',reason:'nsfw'}),interval:1})
   await assert.rejects(failed.video({prompt:'p',aspect:'16:9'}),{code:'CONTENT_FAILED'})
+})
+
+const png=Buffer.from('89504e470d0a1a0a0000000d49484452','hex')
+test('OpenAI：图片返回文件内容，视频用表单提交、查询状态再下载，只在本机保存',async t=>{
+  let polls=0
+  const {calls,request}=provider([
+    [/api\.openai\.com\/v1\/images\/generations$/,()=>reply(200,{data:[{b64_json:png.toString('base64')}],usage:{total_tokens:1234}})],
+    [/api\.openai\.com\/v1\/videos$/,()=>reply(200,{id:'video_abc',status:'queued'})],
+    [/api\.openai\.com\/v1\/videos\/video_abc$/,()=>reply(200,{id:'video_abc',status:polls++?'completed':'in_progress'})],
+    [/api\.openai\.com\/v1\/videos\/video_abc\/content$/,()=>new Response(Buffer.from('fake-mp4'))]
+  ])
+  const content=openContent({OPENAI_API_KEY:'sk-openai-test',X2_CONTENT_TIER:'economy'},{request,interval:1})
+  assert.equal(content.provider,'openai')
+  assert.match(content.detail('video'),/OpenAI · sora-2 · 4 秒 · 经济档/)
+  const image=await content.image({prompt:'valve',size:'landscape'})
+  assert.deepEqual(JSON.parse(calls[0].body),{model:'gpt-image-1-mini',prompt:'valve',size:'1536x1024',quality:'low',n:1})
+  assert.equal(calls[0].headers.Authorization,'Bearer sk-openai-test')
+  assert.deepEqual(image.asset.data,png)
+  assert.match(image.result,/1234 tokens/)
+  const video=await content.video({prompt:'valve turning',aspect:'9:16'})
+  const form=calls[1].body
+  assert.ok(form instanceof FormData)
+  assert.deepEqual(Object.fromEntries(form),{model:'sora-2',prompt:'valve turning',size:'720x1280',seconds:'4'})
+  assert.equal(video.asset.data.toString(),'fake-mp4')
+  assert.equal(video.asset.mime,'video/mp4')
+  assert.doesNotMatch(image.file.content+video.file.content+image.result,/sk-openai-test/)
+  assert.equal(openContent({OPENAI_API_KEY:'a',SILICONFLOW_KEY:'b'}).provider,'openai')
+  const bad=openContent({OPENAI_API_KEY:'k'},{request:async()=>reply(200,{id:'../etc',status:'queued'}),interval:1})
+  await assert.rejects(bad.video({prompt:'p',aspect:'16:9'}),{code:'CONTENT_RESPONSE'})
+})
+
+test('OpenAI 图片在工作台完成后保存在本机，只有本项目已完成的工单能打开',async t=>{
+  const {request}=provider([[/images\/generations$/,()=>reply(200,{data:[{b64_json:png.toString('base64')}]})]])
+  const ws=database(t,openContent({OPENAI_API_KEY:'k'},{request,interval:1})).ws
+  ws.change('task',autonomous('生成一张海报'))
+  const view=()=>ws.snapshot()[0].tasks[0]
+  await drive(ws)
+  assert.match(view().run.approval.detail,/OpenAI · gpt-image-1 · medium 质量/)
+  ws.change('decide',{worker:1,id:view().id,approval:view().run.approval.id,allow:true})
+  await drive(ws,30)
+  assert.equal(view().state,'completed')
+  assert.deepEqual(view().run.steps[1].asset,{name:'生成图片.png',mime:'image/png'})
+  const saved=ws.asset(1,view().id,1)
+  assert.deepEqual(readFileSync(saved.path),png)
+  assert.throws(()=>ws.asset(2,view().id,1),/DENIED/)
+  assert.throws(()=>ws.asset(1,view().id,0),/DENIED/)
 })
 
 test('本地规则生成海报：先审批再计费，审批框显示服务商和模型，完成后可下载清单和查看图片',async t=>{

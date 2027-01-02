@@ -248,6 +248,7 @@ export function completeExternal(run,name,output){
   step.result=output.result
   if(output.file)step.file=output.file
   if(Array.isArray(output.media))step.media=output.media.filter(m=>/^https:\/\/\S+$/.test(m?.url)).slice(0,5)
+  if(output.asset)step.asset={name:output.asset.name,mime:output.asset.mime,file:output.asset.file}
   step.at=new Date().toISOString()
   return step
 }

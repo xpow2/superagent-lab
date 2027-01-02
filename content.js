@@ -19,6 +19,14 @@ export const sfTiers={
 const sfSizes={square:'1024x1024',portrait:'768x1024',landscape:'1024x768'}
 const sfVideoSizes={'16:9':'1280x720','9:16':'720x1280','1:1':'960x960'}
 const SF='https://api.siliconflow.cn/v1/'
+// OpenAI returns the image or video bytes, so results are saved on this computer.
+export const openaiTiers={
+  economy:{image:'gpt-image-1-mini',quality:'low',video:'sora-2',seconds:'4'},
+  balanced:{image:'gpt-image-1',quality:'medium',video:'sora-2',seconds:'8'},
+  performance:{image:'gpt-image-1',quality:'high',video:'sora-2-pro',seconds:'8'}
+}
+const oaSizes={square:'1024x1024',portrait:'1024x1536',landscape:'1536x1024'}
+const OA='https://api.openai.com/v1/'
 const messages={
   CONTENT_KEY:'服务商拒绝了密钥，请检查 .env.content 中的密钥。',
   CONTENT_CREDIT:'服务商账户余额或额度不足。',
@@ -68,6 +76,35 @@ async function falQueue({key,request,model,input,signal,timeoutMs,interval}){
   return {request:job.request_id,output:await json(request,result,{headers,signal}),ms:Date.now()-started}
 }
 
+async function bytes(request,url,options,max){
+  let response
+  try{response=await request(url,options)}
+  catch(e){if(options.signal?.aborted)throw e;fail('CONTENT_NETWORK')}
+  if(!response.ok){await response.body?.cancel().catch(()=>{});fail('CONTENT_FAILED')}
+  const data=Buffer.from(await response.arrayBuffer())
+  if(!data.length||data.length>max)fail('CONTENT_RESPONSE')
+  return data
+}
+async function oaVideo({key,request,model,input,signal,timeoutMs,interval}){
+  const headers={Authorization:'Bearer '+key}
+  const started=Date.now()
+  const form=new FormData()
+  for(const [k,v] of Object.entries({model,...input}))form.append(k,v)
+  const job=await json(request,OA+'videos',{method:'POST',headers,body:form,signal})
+  const id=job?.id
+  if(typeof id!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(id))fail('CONTENT_RESPONSE')
+  for(let state=job;;){
+    if(state?.status==='completed')break
+    if(!['queued','in_progress'].includes(state?.status))fail('CONTENT_FAILED')
+    if(Date.now()-started>timeoutMs)fail('CONTENT_TIMEOUT')
+    await wait(interval,undefined,{signal})
+    state=await json(request,OA+'videos/'+id,{headers,signal})
+  }
+  // The download may redirect to storage; fetch drops Authorization on a cross-origin redirect.
+  const data=await bytes(request,OA+'videos/'+id+'/content',{headers,signal,redirect:'follow'},200*1024*1024)
+  return {request:id,data,ms:Date.now()-started}
+}
+
 async function sfVideo({key,request,model,input,signal,timeoutMs,interval}){
   const headers={Authorization:'Bearer '+key,'Content-Type':'application/json'}
   const started=Date.now()
@@ -94,14 +131,19 @@ export function openContent(env={},{request=fetch,interval=4000}={}){
   for(const id of [tier.image,tier.video])requireThat(/^[a-z0-9][a-z0-9._/-]{2,120}$/i.test(id),'INVALID_INPUT')
   const pixabay=env.PIXABAY_KEY?.trim()||''
   // fal.ai first, then SiliconFlow. X2_CONTENT_PROVIDER picks one when both keys are set.
-  const keys={fal:env.FAL_KEY?.trim()||'',siliconflow:env.SILICONFLOW_KEY?.trim()||''}
-  const chosen=keys[env.X2_CONTENT_PROVIDER]?env.X2_CONTENT_PROVIDER:keys.fal?'fal':keys.siliconflow?'siliconflow':''
-  const fal=chosen==='fal'?keys.fal:'',sf=chosen==='siliconflow'?keys.siliconflow:''
+  const keys={fal:env.FAL_KEY?.trim()||'',openai:env.OPENAI_API_KEY?.trim()||'',siliconflow:env.SILICONFLOW_KEY?.trim()||''}
+  const chosen=keys[env.X2_CONTENT_PROVIDER]?env.X2_CONTENT_PROVIDER:['fal','openai','siliconflow'].find(name=>keys[name])||''
+  const fal=chosen==='fal'?keys.fal:'',sf=chosen==='siliconflow'?keys.siliconflow:'',oa=chosen==='openai'?keys.openai:''
+  const oaTier={...openaiTiers[tierName]}
+  if(env.X2_OPENAI_IMAGE_MODEL)oaTier.image=env.X2_OPENAI_IMAGE_MODEL
+  if(env.X2_OPENAI_VIDEO_MODEL)oaTier.video=env.X2_OPENAI_VIDEO_MODEL
+  if(['4','8','12'].includes(env.X2_OPENAI_VIDEO_SECONDS))oaTier.seconds=env.X2_OPENAI_VIDEO_SECONDS
+  for(const id of [oaTier.image,oaTier.video])requireThat(/^[a-z0-9][a-z0-9._-]{2,80}$/i.test(id),'INVALID_INPUT')
   const sfTier={...sfTiers[tierName]}
   if(env.X2_SF_IMAGE_MODEL)sfTier.image=env.X2_SF_IMAGE_MODEL
   if(env.X2_SF_VIDEO_MODEL)sfTier.video=env.X2_SF_VIDEO_MODEL
   for(const id of [sfTier.image,sfTier.video])requireThat(/^[a-z0-9][a-z0-9._/-]{2,120}$/i.test(id),'INVALID_INPUT')
-  const vendor=fal?'fal.ai':sf?'硅基流动':'演示'
+  const vendor=fal?'fal.ai':oa?'OpenAI':sf?'硅基流动':'演示'
   const who={search:pixabay?'Pixabay':'演示素材',image:vendor,video:vendor}
   return {
     tier:tierName,
@@ -111,7 +153,9 @@ export function openContent(env={},{request=fetch,interval=4000}={}){
     detail(kind){
       if(kind==='search')return pixabay?'Pixabay 免费素材库，按关键词检索，不计费。':'演示素材，不联网。'
       if(!chosen)return '演示模式，不联网、不计费。'
-      return vendor+' · '+(fal?tier:sfTier)[kind]+' · '+tiers[tierName].label+'档 · 按次计费，以服务商账单为准。'
+      const model=(fal?tier:oa?oaTier:sfTier)[kind]
+      const extra=oa?(kind==='video'?' · '+oaTier.seconds+' 秒':' · '+oaTier.quality+' 质量'):''
+      return vendor+' · '+model+extra+' · '+tiers[tierName].label+'档 · 按用量计费，以服务商账单为准。'
     },
     async search({query,kind},{signal}={}){
       const q=clip(query,100)
@@ -139,6 +183,22 @@ export function openContent(env={},{request=fetch,interval=4000}={}){
     async image({prompt,size},{signal}={}){
       const text=clip(prompt,800)
       if(!chosen)return {result:'演示图片 · 未调用服务商\n'+text,file:listing('图片结果',['演示模式，没有生成真实图片。','提示词 '+text])}
+      if(oa){
+        const started=Date.now()
+        const out=await json(request,OA+'images/generations',{method:'POST',signal,
+          headers:{Authorization:'Bearer '+oa,'Content-Type':'application/json'},
+          body:JSON.stringify({model:oaTier.image,prompt:text,size:oaSizes[size],quality:oaTier.quality,n:1})})
+        const b64=out?.data?.[0]?.b64_json
+        if(typeof b64!=='string'||!b64)fail('CONTENT_RESPONSE')
+        const data=Buffer.from(b64,'base64')
+        if(!data.length||data.length>50*1024*1024)fail('CONTENT_RESPONSE')
+        const ms=Date.now()-started
+        const usage=out.usage?.total_tokens?' · '+out.usage.total_tokens+' tokens':''
+        return {result:'图片已生成 · OpenAI '+oaTier.image+' · 用时 '+Math.round(ms/1000)+' 秒'+usage+'\n'+text,
+          file:listing('图片结果',['服务商 OpenAI','模型 '+oaTier.image+' · '+oaTier.quality+' 质量','用时 '+ms+' 毫秒',
+            ...(out.usage?['用量 '+JSON.stringify(out.usage)]:[]),'提示词 '+text,'图片已保存在本机，在工作台点「查看图片」打开。']),
+          asset:{name:'生成图片.png',mime:'image/png',data}}
+      }
       if(sf){
         const started=Date.now()
         const out=await json(request,SF+'images/generations',{method:'POST',signal,
@@ -162,6 +222,14 @@ export function openContent(env={},{request=fetch,interval=4000}={}){
     async video({prompt,aspect},{signal}={}){
       const text=clip(prompt,1200)
       if(!chosen)return {result:'演示视频 · 未调用服务商\n'+text,file:listing('视频结果',['演示模式，没有生成真实视频。','提示词 '+text])}
+      if(oa){
+        const {request:id,data,ms}=await oaVideo({key:oa,request,model:oaTier.video,signal,timeoutMs:1200000,interval:interval*2,
+          input:{prompt:text,size:aspect==='9:16'?'720x1280':'1280x720',seconds:oaTier.seconds}})
+        return {result:'视频已生成 · OpenAI '+oaTier.video+' · '+oaTier.seconds+' 秒 · 用时 '+Math.round(ms/1000)+' 秒\n'+text,
+          file:listing('视频结果',['服务商 OpenAI','模型 '+oaTier.video,'时长 '+oaTier.seconds+' 秒','请求号 '+id,'用时 '+ms+' 毫秒','提示词 '+text,
+            ...(aspect==='1:1'?['Sora 不支持方形，已改为 16:9。']:[]),'视频已保存在本机，在工作台点「查看视频」打开。']),
+          asset:{name:'生成视频.mp4',mime:'video/mp4',data}}
+      }
       if(sf){
         const {request:id,output,ms}=await sfVideo({key:sf,request,model:sfTier.video,signal,timeoutMs:900000,interval:interval*2,
           input:{prompt:text,image_size:sfVideoSizes[aspect]}})
