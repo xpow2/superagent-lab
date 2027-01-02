@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto'
 import {Engine, key} from './ds-core/src/core/index.ts'
 import {Store} from './ds-core/src/app/store.ts'
 import {model} from './deepseek.js'
-import {advance,assessTool,catalog,completeExternal,completePlan,externalTool,fixedArgs,hasDelivery,inlineMail,localReport,nextTool,requiredTools,requireThat,reviewDue,toolError} from './agent.js'
+import {advance,assessTool,catalog,completeExternal,completePlan,externalTool,fixedArgs,hasDelivery,inlineMail,isDeliverable,localReport,nextTool,requiredTools,requireThat,reviewDue,searchTerms,toolError} from './agent.js'
 import {blockedReply,demoMailbox,mailKey,mailText,sentText} from './mail.js'
 
 const examples = [
@@ -164,6 +164,11 @@ export function openWorkspace(path,{mailbox=demoMailbox()}={}) {
     const mail=mailRef(p,ref)
     return mail&&{ref,from:mail.from,name:mail.name,subject:mail.subject}
   }
+  const upsertRef=db.prepare('INSERT INTO x2_mail_ref VALUES(?,?,?,?,?,?) ON CONFLICT(worker,account,live,message) DO UPDATE SET value=excluded.value RETURNING id')
+  const saveRef=(worker,m)=>upsertRef.get(randomUUID(),worker,mailbox.account,Number(mailbox.live),m.id||m.date+' '+m.from,JSON.stringify(m)).id
+  // Replies sent here count as answered even if the provider keeps no copy.
+  const answered=()=>db.prepare("SELECT mail FROM x2_external WHERE tool='send_reply' AND state='done'").all()
+    .map(row=>JSON.parse(row.mail)).filter(m=>m.from===mailbox.account&&m.live===mailbox.live&&m.inReplyTo).map(m=>m.inReplyTo)
   async function inbox(worker){
     const p=project(worker)
     const info={account:mailbox.account,label:mailbox.label,live:mailbox.live}
@@ -172,10 +177,8 @@ export function openWorkspace(path,{mailbox=demoMailbox()}={}) {
     try{list=await mailbox.list()}catch(e){throw Object.assign(e,{code:'MAIL_ERROR'})}
     requireThat(!closed,'MAIL_ERROR')
     return store.atomic(()=>{
-      const save=db.prepare('INSERT INTO x2_mail_ref VALUES(?,?,?,?,?,?) ON CONFLICT(worker,account,live,message) DO UPDATE SET value=excluded.value RETURNING id')
       const messages=list.map(m=>{
-        const {id}=save.get(randomUUID(),worker,mailbox.account,Number(mailbox.live),m.id||m.date+' '+m.from,JSON.stringify(m))
-        return {ref:id,from:m.from,name:m.name,subject:m.subject,date:m.date,unread:m.unread,repliesTo:m.repliesTo,attachments:m.attachments,excerpt:m.text.slice(0,160)}
+        return {ref:saveRef(worker,m),from:m.from,name:m.name,subject:m.subject,date:m.date,unread:m.unread,repliesTo:m.repliesTo,attachments:m.attachments,excerpt:m.text.slice(0,160)}
       })
       return {...info,messages:messages.sort((a,b)=>b.date.localeCompare(a.date))}
     })
@@ -186,8 +189,9 @@ export function openWorkspace(path,{mailbox=demoMailbox()}={}) {
     store.atomic(()=>db.prepare("UPDATE x2_external SET state=?,result=? WHERE id=? AND state IN ('sending','checking')").run(state,JSON.stringify(result),id))
   }
   const report=e=>console.error('外部操作:',e.message)
-  function dispatch({id,tool,key,mail}){
-    Promise.resolve().then(()=>externalTool(tool).execute({},{mailbox,mail,key}))
+  function dispatch({id,tool,key,mail,args={}}){
+    const sent=tool==='search_mail'?answered():undefined
+    Promise.resolve().then(()=>externalTool(tool).execute(args,{mailbox,mail,key,answered:sent}))
       .then(output=>settle(id,'done',output),
         // An uncertain send may already have reached the recipient. Never retry it automatically.
         e=>settle(id,tool==='send_reply'&&!e.certain?'unknown':'failed',{message:e.message})).catch(report)
@@ -338,10 +342,11 @@ export function openWorkspace(path,{mailbox=demoMailbox()}={}) {
     const error=blockedReply(value,mailbox)
     return error?{error}:{value}
   }
-  function runExternal(t,run,step,{p,save,progress,failed,resetTurn}){
+  function runExternal(t,run,step,args,{p,save,progress,failed,resetTurn}){
     const {tool}=step
     const op=externalOf.get(t.id,tool)
-    const complete=output=>{
+    const complete=({messages,...output})=>{
+      if(messages)output.mails=messages.map(m=>({ref:saveRef(p.worker,m),name:m.name,from:m.from,subject:m.subject}))
       completeExternal(run,tool,output)
       if(!run.approval)run.audit.push({tool,decision:'allowed',at:step.at})
       delete run.approval
@@ -361,7 +366,7 @@ export function openWorkspace(path,{mailbox=demoMailbox()}={}) {
       const earlier=key&&db.prepare("SELECT state,result FROM x2_external WHERE key=? AND state<>'failed' ORDER BY rowid DESC LIMIT 1").get(key)
       if(earlier?.state==='done')return complete({result:sentText(mail,{...JSON.parse(earlier.result).receipt,duplicate:true})})
       if(earlier)return uncertain('相同内容的上一次发送尚未确认')
-      const next={id:randomUUID(),tool,key,mail}
+      const next={id:randomUUID(),tool,key,mail,args}
       db.prepare("INSERT INTO x2_external VALUES(?,?,?,?,?,'sending',NULL,?)").run(next.id,t.id,tool,key??null,mail?JSON.stringify(mail):null,new Date().toISOString())
       progress('正在执行 · '+step.title)
       return store.afterCommit(()=>dispatch(next))
@@ -371,6 +376,15 @@ export function openWorkspace(path,{mailbox=demoMailbox()}={}) {
     if(op.state==='unknown')return uncertain(output.message)
     if(op.state==='failed')return failed(step.label+'失败。'+output.message)
     complete(output)
+  }
+  function toolArgs(tool,title,call){
+    if(tool!=='search_mail')return {}
+    const proposed=call?call.args:{}
+    if(call&&(call.name!==tool||!proposed||typeof proposed!=='object'))return
+    const args={days:7,unreplied:false,customers:false,query:'',...proposed,...searchTerms(title)}
+    const valid=Object.keys(args).length===4&&Number.isInteger(args.days)&&args.days>=1&&args.days<=90&&
+      typeof args.unreplied==='boolean'&&typeof args.customers==='boolean'&&typeof args.query==='string'&&args.query.length<=100&&!/[\r\n\0]/.test(args.query)
+    return valid?{...args,query:args.query.trim()}:undefined
   }
   function execute(worker,t,tasks){
     const run=runFor(t.id)
@@ -389,7 +403,7 @@ export function openWorkspace(path,{mailbox=demoMailbox()}={}) {
     const failed=summary=>finish(t.id,{state:'failed',summary})
     const resetTurn=()=>store.afterCommit(()=>{job.result=undefined;job.started=false;job.review=false})
     function repair(step,reason){
-      if(!job||!step||!['save_draft','export_csv'].includes(step.tool))return failed(reason)
+      if(!job||!step||!isDeliverable(step.tool))return failed(reason)
       if(step.retry||run.calls>=6)return failed(step.label+'未通过验收。'+reason)
       step.retry=reason
       delete run.approval
@@ -419,9 +433,13 @@ export function openWorkspace(path,{mailbox=demoMailbox()}={}) {
         if(missing)return repair(missing,'没有找到有效附件，请重新调用当前工具生成文件。')
       }
     }
+    const found=run?.steps.find(s=>s.tool==='search_mail'&&s.result)?.mails
+    const mails=found?.map(m=>mailRef(source,m.ref))
+    if(mails?.some(m=>!m))return failed('搜索到的邮件不属于当前连接的邮箱，请重新提交。')
+    if(mails)p.signature=mailbox.signature
     const review=job&&run&&(job.started?job.review:reviewDue(run,t.title))
     const tool=review?'review_plan':run&&nextTool(run)
-    const fixed=job&&fixedArgs(tool,t.title)
+    const fixed=job&&(fixedArgs(tool,t.title)||(tool==='save_drafts'&&!mails?.length?{drafts:[]}:undefined))
     const step=run?.steps.find(s=>!s.result)
     if(step&&!review){
       const mode=permission.get(worker,tool)?.mode
@@ -445,7 +463,13 @@ export function openWorkspace(path,{mailbox=demoMailbox()}={}) {
         }
         if(!run.approval.approved||run.approval.tool!==tool)return
       }
-      if(externalTool(tool))return runExternal(t,run,step,{p,save,progress,failed,resetTurn})
+      // A model may propose search terms first. Everything else runs without another call.
+      const external=externalTool(tool)
+      if(external&&(fixed||!job||job.result?.state==='call'||externalOf.get(t.id,tool))){
+        const args=fixed||toolArgs(tool,t.title,job?.result)
+        if(!args)return failed(toolError('BAD_TOOL'))
+        return runExternal(t,run,step,args,{p,save,progress,failed,resetTurn})
+      }
     }
     if(review&&job.result?.state==='failed')return failed(job.result.summary)
     if(job?.result?.retryable)return repair(step,job.result.summary)
@@ -464,6 +488,7 @@ export function openWorkspace(path,{mailbox=demoMailbox()}={}) {
       const turn=run?{tool,required:run.required,retry:step?.retry,observations:run.steps
         .filter(s=>s.result)
         .map(({tool,result})=>({tool,result}))}:undefined
+      if(tool==='save_drafts')turn.mails=mails.map((m,i)=>({n:i+1,发件人:m.name||m.from,主题:m.subject,时间:m.date,附件:m.attachments,正文:m.text.slice(0,1500)}))
       if(review)turn.remaining=run.steps.filter(s=>!s.result).map(s=>s.tool)
       store.afterCommit(()=>{
         job.started=true
@@ -491,14 +516,14 @@ export function openWorkspace(path,{mailbox=demoMailbox()}={}) {
     const call=fixed?{name:tool,args:fixed}:job?.result
     let result
     try{
-      result=advance(run,{mail,signature:mailbox.signature,project:p,task:run.baseDate?{...t,createdAt:run.baseDate}:t,stats},call,review)
+      result=advance(run,{mail,mails,signature:mailbox.signature,project:p,task:run.baseDate?{...t,createdAt:run.baseDate}:t,stats},call,review)
       if(step&&!review){
         if(!run.approval)run.audit.push({tool,decision:'allowed',at:step.at})
         delete run.approval
       }
       if(fixed)run.steps.find(s=>s.tool===tool).local=true
     }catch(e){
-      if(['EMPTY_DRAFT','EMPTY_CSV','CSV_DATE'].includes(e.code))return repair(step,toolError(e.code))
+      if(['EMPTY_DRAFT','BAD_DRAFTS','EMPTY_CSV','CSV_DATE'].includes(e.code))return repair(step,toolError(e.code))
       if(!['BAD_TOOL','NO_MAIL','PLAN_LIMIT'].includes(e.code))throw e
       return finish(t.id,{state:'failed',summary:toolError(e.code)})
     }

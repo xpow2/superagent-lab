@@ -197,7 +197,7 @@ function panels(p){
 }
 function controls(){
   $('send').disabled=busy||!$('message').value.trim()||!!current()?.paused
-  document.querySelectorAll('[data-quick],[data-sendreply]').forEach(b=>b.disabled=busy||!!current()?.paused)
+  document.querySelectorAll('[data-quick],[data-sendreply],[data-search]').forEach(b=>b.disabled=busy||!!current()?.paused)
 }
 const stopButton=t=>`<button class="secondary" data-stop="${t.id}">停止任务</button>`
 function render(){
@@ -359,7 +359,7 @@ $('details').onclick=()=>{
   const p=current()
   info(p.name,[label(p)+' · '+stateNames[state(p)],'项目目标\n'+(p.goal||'尚未填写'),'演示邮件\n'+(p.sample||'暂无。开启自主执行后，可用“邮件：”附上正文。'),'创建于 '+new Date(p.created).toLocaleString()].join('\n\n'))
 }
-$('connection').onclick=$('guide').onclick=()=>info('使用指南','每个项目绑定一位 Worker。输入任务按 Enter 提交，Shift + Enter 换行。\n\n点“试试多步任务”填入示例，确认后发送。也可打开输入框下方的“自主执行”，输入“总结邮件，起草回复，计算 3 天后的跟进日期并导出 CSV”。点击执行步骤查看结果，已完成的文件可从任务详情下载。\n\n本地模式按关键词选择工具。连接 DeepSeek 后默认单次回答，打开“自主执行”可由模型拆解任务并使用最多 5 个工具，每项最多 7 次模型调用。新工单不引用历史问答。Worker 会核对实际附件，自动补齐缺少的步骤。每个文件最多补做一次，计入 7 次上限。关闭开关恢复单次回答。\n\n暂停后不会发起下一轮调用，已经发出的请求可能继续计费。停止任务会取消本机等待，不自动重试。\n\n在“收件箱”选中一封来信后，邮件摘要和回复都以它为准。发送回复时会先展示账号、收件人、主题和完整正文，批准后才会发出。没有配置邮箱时使用合成邮件，不会真的发信。连接 DeepSeek 后，选中邮件的正文会随任务发送给模型。\n\n工作台不联网搜索、不创建提醒。历史保存在本机演示工作区，请勿输入密钥或敏感客户资料。')
+$('connection').onclick=$('guide').onclick=()=>info('使用指南','每个项目绑定一位 Worker。输入任务按 Enter 提交，Shift + Enter 换行。\n\n点“试试多步任务”填入示例，确认后发送。也可打开输入框下方的“自主执行”，输入“总结邮件，起草回复，计算 3 天后的跟进日期并导出 CSV”。点击执行步骤查看结果，已完成的文件可从任务详情下载。\n\n本地模式按关键词选择工具。连接 DeepSeek 后默认单次回答，打开“自主执行”可由模型拆解任务并使用最多 5 个工具，每项最多 7 次模型调用。新工单不引用历史问答。Worker 会核对实际附件，自动补齐缺少的步骤。每个文件最多补做一次，计入 7 次上限。关闭开关恢复单次回答。\n\n暂停后不会发起下一轮调用，已经发出的请求可能继续计费。停止任务会取消本机等待，不自动重试。\n\n在“收件箱”选中一封来信后，邮件摘要和回复都以它为准。发送回复时会先展示账号、收件人、主题和完整正文，批准后才会发出。点“未回复客户邮件”会搜索最近一周的来信并逐封起草，不会发送。没有配置邮箱时使用合成邮件，不会真的发信。连接 DeepSeek 后，选中或搜索命中的邮件正文会随任务发送给模型。\n\n工作台不联网搜索、不创建提醒。历史保存在本机演示工作区，请勿输入密钥或敏感客户资料。')
 $('toggle').onclick=()=>document.body.classList.toggle(matchMedia('(max-width:960px)').matches?'expanded':'collapsed')
 $('shade').onclick=()=>document.body.classList.remove('expanded')
 let inboxLoad=0
@@ -411,7 +411,7 @@ document.addEventListener('click',async e=>{
   if('tools' in d)return showTools()
   if('inbox' in d)return showInbox()
   if('unpick' in d)return act('pick',{worker:selected,ref:null})
-  if(d.pick)return act('pick',{worker:Number(d.worker),ref:d.pick},()=>{$('inboxDialog').close();toast('已选中邮件，新任务以它为准')})
+  if(d.pick)return act('pick',{worker:Number(d.worker),ref:d.pick},()=>{$('inboxDialog').close();$('info').close();toast('已选中邮件，新任务以它为准')})
   if(d.decision){
     const t=taskById(d.id)
     if($('info').open)$('info').close()
@@ -430,6 +430,10 @@ document.addEventListener('click',async e=>{
   if(d.pause){
     const p=items.find(q=>q.worker===Number(d.pause))
     act('pause',{worker:p.worker,paused:!p.paused},()=>toast(label(p)+(p.paused?' 已恢复':' 已暂停')))
+  }
+  if('search' in d){
+    setAuto(true)
+    return send('帮我查找最近一周未回复的客户邮件，并生成回复草稿')
   }
   if('sendreply' in d){
     if(!current().mail)return showInbox()
@@ -457,7 +461,7 @@ document.addEventListener('click',async e=>{
     const t=taskById(d.id),step=t.run.steps[Number(d.step)]
     const failed=t.state==='failed'&&step===t.run.steps.find(s=>!s.result)
     info(step.title,t.p.name+' · '+label(t.p)+'\n工具 · '+step.label+' ('+step.tool+')\n\n'+(step.result||(failed?t.report:'此步骤尚未完成。')))
-    $('infoFiles').innerHTML=files(t,t.p.worker)+(failed&&!t.p.paused?recovery(t):'')
+    $('infoFiles').innerHTML=(step.mails?.length?'<div class="pickRow"><small>选中一封，再点“回复并发送”单独审批</small>'+step.mails.map((m,i)=>`<button type="button" class="secondary" data-pick="${m.ref}" data-worker="${t.p.worker}">${i+1}. ${escape(m.name||m.from)}</button>`).join('')+'</div>':'')+files(t,t.p.worker)+(failed&&!t.p.paused?recovery(t):'')
   }
   if(d.stop)act('stop',{id:d.stop,worker:taskById(d.stop).p.worker},()=>toast('任务已停止'))
   if(d.task){

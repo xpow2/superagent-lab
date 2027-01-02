@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {registerTool} from './agent.js'
+import {MAX_DRAFTS,registerTool} from './agent.js'
 
 const EMAIL=/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/
 const NOREPLY=/^(?:no-?reply|do-?not-?reply|donotreply|mailer-daemon|postmaster|bounces?|newsletter|notifications?)(?:[+._-].*)?@/i
@@ -36,15 +36,29 @@ const demoMail=[
     text:'Guten Tag,\nwir interessieren uns für Ihre Industriekugelhähne DN50.\nKönnen Sie uns nächste Woche eine Produktvorführung anbieten?\nBitte senden Sie uns vorab das Datenblatt.\nMit freundlichen Grüßen\nAnna Keller'},
   {id:'<demo-reply@partner.example>',from:'li@partner.example',name:'李娜（示例合作方）',hours:3,repliesTo:'下周演示时间',
     subject:'Re: 下周演示时间',attachments:['参会名单.xlsx'],text:'周二上午 10 点可以，我会带两位同事参加。\n请提前发一下会议链接。'},
+  {id:'<demo-old@client.example>',from:'j.weber@client.example',name:'Jonas Weber（示例客户）',hours:100,
+    subject:'Lieferzeit DN80',attachments:[],text:'Hallo,\nwie lange ist die Lieferzeit für 40 Kugelhähne DN80?\nDanke und Gruß\nJonas Weber'},
+  {id:'<demo-done@client.example>',from:'chen@client.example',name:'陈总（示例客户）',hours:50,replied:true,
+    subject:'合同盖章版',attachments:[],text:'合同已经盖好章寄出，请查收。'},
   {id:'<demo-weekly@news.example>',from:'newsletter@news.example',name:'行业周报（示例）',hours:1,
     subject:'本周工业阀门行业动态',attachments:[],text:'本期内容包括欧洲阀门市场的交付周期变化。\n这是一封订阅邮件。'}
 ]
+const demoList=()=>demoMail.map(({hours,...m})=>({...m,references:[],unread:true,date:new Date(Date.now()-hours*3600000).toISOString()}))
+  .sort((a,b)=>b.date.localeCompare(a.date))
 export function demoMailbox(){
   return {
     live:false,account:'demo@x2.example',label:'合成邮箱',project:null,signature:'X² 团队',
     allowed:()=>true,
     async list(){
-      return demoMail.map(({hours,...m})=>({...m,references:[],unread:true,date:new Date(Date.now()-hours*3600000).toISOString()}))
+      return demoList().filter(m=>Date.now()-Date.parse(m.date)<72*3600000)
+    },
+    async search({days,unreplied,customers,query,limit}){
+      const since=new Date(Date.now()-days*86400000).toISOString()
+      const all=demoList().filter(m=>m.date>=since&&(!query||(m.subject+m.text+m.name).toLowerCase().includes(query.toLowerCase())))
+      const people=customers?all.filter(m=>!NOREPLY.test(m.from)):all
+      const hits=unreplied?people.filter(m=>!m.replied):people
+      return {scanned:all.length,truncated:false,sentChecked:true,matched:hits.length,messages:hits.slice(0,limit),
+        excluded:{bulk:all.length-people.length,internal:0,replied:people.length-hits.length}}
     },
     async send(_,key){return {id:'demo-'+key.slice(4,16),live:false}},
     async find(){}
@@ -83,7 +97,7 @@ export async function openMailbox(env,dir){
   mkdirSync(dir,{recursive:true,mode:0o700})
   // 与本机 Paperclip 的流水和退订名单分开存放，须在加载模块前设置。
   process.env.X2_MAIL_DATA_DIR=dir
-  const {default:plugin}=await import(pathToFileURL(entry))
+  const {default:plugin,searchMailbox}=await import(pathToFileURL(entry))
   const handlers=new Map()
   const quiet=()=>{}
   await plugin.definition.setup({
@@ -103,14 +117,20 @@ export async function openMailbox(env,dir){
     if(!run)throw fail('邮件模块缺少 '+tool+'，请更新 x2-mail。')
     return run(params,context)
   }
+  const plain=m=>({id:m.messageId,from:m.from,name:m.fromName,subject:m.subject,date:m.date,unread:m.unread,
+    text:m.text,references:m.references,attachments:m.attachments.map(a=>a.name),repliesTo:m.repliesTo,replied:m.replied})
   return {
     live,account,label:live?'真实邮箱':'邮件模块演示模式',project:env.X2_MAIL_PROJECT||null,signature:env.X2_MAIL_NAME||'',
     allowed:to=>!live||allow.includes(to.toLowerCase()),
     async list(){
       const r=await call('check_inbox',{sinceHours:72,limit:20,onlyNew:false})
       if(r.error)throw fail(r.error)
-      return r.data.messages.map(m=>({id:m.messageId,from:m.from,name:m.fromName,subject:m.subject,date:m.date,unread:m.unread,
-        text:m.text,references:m.references,attachments:m.attachments.map(a=>a.name),repliesTo:m.repliesTo}))
+      return r.data.messages.map(plain)
+    },
+    async search({days,unreplied,customers,query,limit,answered}){
+      if(!searchMailbox)throw fail('邮件模块版本较旧，不支持搜索。请更新 x2-mail 并重新构建。')
+      const r=await searchMailbox(context.connection,{days,unreplied,customersOnly:customers,query,limit,answered})
+      return {...r,messages:r.messages.map(plain)}
     },
     async send(mail,key){
       const r=await call('send_email',{to:[mail.to],subject:mail.subject,text:mail.body,idempotencyKey:key,
@@ -143,6 +163,29 @@ registerTool({name:'check_inbox',label:'查收邮件',policy:'request',external:
     ].filter(([,items])=>items.length)
     return {result:mailbox.account+' · '+mailbox.label+' · 最近 72 小时 '+list.length+' 封'+
       groups.map(([name,items])=>'\n'+name+'\n'+items.map(row).join('\n')).join('')}
+  }
+})
+registerTool({name:'search_mail',label:'搜索邮件',policy:'request',external:true,
+  description:'只读搜索项目邮箱，可按天数、关键词、是否未回复、是否客户来信筛选，返回命中邮件供起草回复。',
+  properties:{
+    days:{type:'integer',minimum:1,maximum:90,description:'最近多少天，用户没说时填 7'},
+    unreplied:{type:'boolean',description:'只要还没回复过的'},
+    customers:{type:'boolean',description:'只要外部真人来信，排除订阅、系统通知和本公司同事'},
+    query:{type:'string',description:'用户明确要求的关键词，没有就填空字符串'}
+  },
+  execute:async(args,{mailbox,answered})=>{
+    const {days,unreplied,customers,query}=args
+    const r=await mailbox.search({days,unreplied,customers,query,limit:MAX_DRAFTS,answered})
+    const day=new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
+    const {bulk,internal,replied}=r.excluded
+    const out=[bulk&&'订阅和通知 '+bulk+' 封',internal&&'同事 '+internal+' 封',replied&&'已回复 '+replied+' 封'].filter(Boolean)
+    const lines=['最近 '+days+' 天'+(unreplied?' · 未回复':'')+(customers?' · 客户来信':'')+(query?' · 关键词「'+query+'」':'')+
+      ' · 检查 '+r.scanned+' 封，符合 '+r.matched+' 封'+(out.length?'，排除'+out.join('、'):'')]
+    r.messages.forEach((m,i)=>lines.push((i+1)+'. '+day.format(new Date(m.date))+' '+(m.name||m.from)+' · '+m.subject+'\n   '+m.text.replace(/\s+/g,' ').slice(0,100)))
+    if(r.matched>r.messages.length)lines.push('其余 '+(r.matched-r.messages.length)+' 封未列出，每单最多处理 '+MAX_DRAFTS+' 封，请缩小范围后再提交。')
+    if(r.truncated)lines.push('范围内邮件较多，只检查了最新的 '+r.scanned+' 封，结果可能不全。')
+    if(unreplied&&!r.sentChecked)lines.push('没有找到“已发送”文件夹，是否回复过只按邮箱自带标记判断，可能不准。')
+    return {result:lines.join('\n'),messages:r.messages}
   }
 })
 registerTool({name:'send_reply',label:'发送回复',policy:'ask',external:true,

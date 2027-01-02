@@ -251,3 +251,5 @@ label input,#create textarea{display:block;border-radius:9px;border:1px solid #d
 .mailPreview dt{color:#7b6a48}
 .mailPreview dd{margin:0;overflow-wrap:anywhere}
 .mailBody{white-space:pre-wrap;max-height:220px;overflow:auto}
+.pickRow{display:flex;flex-wrap:wrap;gap:7px;margin-top:14px}
+.pickRow small{flex-basis:100%;color:#596883;font-size:12px}

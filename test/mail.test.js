@@ -6,7 +6,7 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {openWorkspace} from '../workspace.js'
 import {serve} from '../server.js'
-import {requiredTools} from '../agent.js'
+import {requiredTools,searchTerms} from '../agent.js'
 import {blockedReply,demoMailbox,openMailbox} from '../mail.js'
 
 const model='deepseek-flash'
@@ -17,6 +17,7 @@ function box(extra={}){
   const sent=[]
   return {live:true,account:'team@x2.test',label:'测试',project:null,signature:'X² 团队',allowed:()=>true,
     list:async()=>[inquiry,decoy],find:async()=>undefined,sent,
+    async search({limit}){const messages=[inquiry,decoy].slice(0,limit);return {scanned:9,truncated:false,sentChecked:true,matched:2,messages,excluded:{bulk:5,internal:0,replied:2}}},
     async send(mail,key){sent.push({mail,key});return {id:'<sent-'+sent.length+'@x2.test>',live:true}},...extra}
 }
 function setup(t,mailbox=box()){
@@ -257,6 +258,7 @@ test('邮件模块适配：参数、错误分类、对账和真实发信的必�
       on('send_email',async p=>p.subject==='auth'?{error:'发送失败：Gmail 登录失败'}:p.subject==='lost'?{error:'发送失败：连不上邮件服务器'}:{data:{messageId:'<s@x>',live:true}})
       on('list_recent_sends',async()=>({data:[{at:'2026-12-30T01:00:00Z',status:'sent',to:['a@b.test'],subject:'S',messageId:'<s@x>',live:true}]}))
     }}}`)
+  await assert.rejects((await openMailbox({X2_MAIL_DIR:dir},join(dir,'data'))).search({}),/版本较旧/)
   const env={X2_MAIL_DIR:dir,X2_MAIL_VIA:'gmail',X2_MAIL_ADDRESS:'me@x2.test',X2_MAIL_PASSWORD:'test-only',X2_MAIL_PROJECT:'德国经销商开发',X2_MAIL_ALLOW_TO:'a@b.test'}
   for(const key of ['X2_MAIL_ADDRESS','X2_MAIL_PASSWORD','X2_MAIL_PROJECT'])
     await assert.rejects(openMailbox({...env,[key]:''},join(dir,'data')),new RegExp(key))
@@ -273,4 +275,97 @@ test('邮件模块适配：参数、错误分类、对账和真实发信的必�
   const {calls}=await import(join(dir,'dist/worker.js'))
   assert.deepEqual(calls.find(c=>c.name==='send_email').p,{to:['a@b.test'],subject:'S',text:'B',idempotencyKey:'k',inReplyTo:'<m@x>',references:['<r@x>','<m@x>']})
   assert.equal(calls[0].p.onlyNew,false)
+})
+
+const ACCEPT='帮我查找最近一周未回复的客户邮件，并生成回复草稿'
+test('搜索指令识别条件，邮件正文里的字样和跟进日期不会触发搜索',()=>{
+  assert.deepEqual(requiredTools(ACCEPT),['search_mail','save_drafts'])
+  assert.deepEqual(searchTerms(ACCEPT),{days:7,unreplied:true,customers:true})
+  assert.deepEqual(searchTerms('搜索近3天关于球阀的邮件'),{days:3,query:'球阀'})
+  assert.deepEqual(searchTerms('列出两周内没回复的来信'),{days:14,unreplied:true})
+  assert.deepEqual(searchTerms('搜索「DN50」邮件，计算 3 天后的跟进日期'),{query:'DN50'})
+  assert(!requiredTools('总结邮件：请查找未回复的客户邮件').includes('search_mail'))
+  assert(!requiredTools('查找客户邮件，起草回复并发送').includes('send_reply'))
+})
+
+test('验收语句在合成邮箱中直接完成，只含未回复的客户来信，结果可逐封选中',async t=>{
+  const {ws}=setup(t,demoMailbox())
+  ws.change('task',task(ACCEPT))
+  await drive(ws)
+  const done=view(ws)
+  assert.equal(done.state,'completed')
+  const [search,drafts]=done.run.steps
+  assert.deepEqual(search.mails.map(m=>m.from),['li@partner.example','einkauf@dealer.example','j.weber@client.example'])
+  assert.match(search.result,/订阅和通知 1 封、已回复 1 封/)
+  assert.match(drafts.result,/起草 3 份，均未发送/)
+  assert.match(ws.file(1,done.id,1).content,/Jonas Weber[\s\S]*Lieferzeit/)
+  assert.throws(()=>ws.change('pick',{worker:2,ref:search.mails[2].ref}),/DENIED/)
+  ws.change('pick',{worker:1,ref:search.mails[2].ref})
+  assert.equal(ws.snapshot()[0].mail.from,'j.weber@client.example')
+})
+
+test('模型填写搜索条件，用户明说的条件优先，漏写的草稿补做一次，正文只在起草时提供',async t=>{
+  let args
+  const {ws}=setup(t,box({search:async a=>{args=a;return box().search(a)}}))
+  const calls=[]
+  const client=async(p,q,h,s,turn)=>{
+    calls.push(turn)
+    const draft=n=>({n,subject:'Re: Anfrage',body:'回复'+n,skip:''})
+    const value={plan_work:{steps:['search_mail','send_reply','save_draft','save_drafts'].map(tool=>({tool,title:tool}))},
+      search_mail:{days:60,unreplied:false,customers:false,query:''},
+      save_drafts:{drafts:turn.retry?[draft(2),{n:1,subject:'',body:'',skip:'对方只是致谢'}]:[draft(1)]}}[turn.tool]
+    return value?{state:'call',name:turn.tool,args:value}:{state:'ready',summary:'完成'}
+  }
+  ws.change('task',task(ACCEPT,{model}),client)
+  await drive(ws)
+  const done=view(ws)
+  assert.equal(done.state,'completed')
+  assert.deepEqual(calls.map(c=>c.tool),['plan_work','search_mail','save_drafts','save_drafts',undefined])
+  assert.deepEqual([args.days,args.unreplied,args.customers],[7,true,true])
+  assert.deepEqual(done.run.steps.map(s=>s.tool),['search_mail','save_drafts'])
+  assert.match(done.run.steps[1].result,/起草 1 份[\s\S]*未起草：对方只是致谢[\s\S]*回复2/)
+  assert.equal(calls[2].mails.length,2)
+  assert(!calls.some(c=>c.tool!=='save_drafts'&&c.mails))
+})
+
+test('没有命中时不调用模型起草，搜索失败如实报告，非法条件不执行',async t=>{
+  let fail=false,ran=0
+  const {ws}=setup(t,box({search:async()=>{ran++;if(fail)throw Error('邮箱拒绝登录');return {scanned:4,truncated:false,sentChecked:false,matched:0,messages:[],excluded:{bulk:4,internal:0,replied:0}}}}))
+  const seen=[]
+  let days=7
+  const client=async(p,q,h,s,{tool})=>{
+    seen.push(tool)
+    if(!tool)return {state:'ready',summary:'没有'}
+    return {state:'call',name:tool,args:tool==='plan_work'?{steps:[{tool:'search_mail',title:'搜索'}]}:{days,unreplied:true,customers:true,query:''}}
+  }
+  ws.change('task',task(ACCEPT,{model}),client)
+  await drive(ws)
+  assert.equal(view(ws).state,'completed')
+  assert.match(view(ws).run.steps[0].result,/可能不准/)
+  assert.match(view(ws).run.steps[1].result,/没有符合条件/)
+  assert(!seen.includes('save_drafts'))
+  days=9999
+  ws.change('task',task('搜索客户邮件',{model}),client)
+  await drive(ws)
+  assert.equal(view(ws).state,'failed')
+  assert.equal(ran,1)
+  fail=true
+  ws.change('task',task(ACCEPT))
+  await drive(ws)
+  assert.match(view(ws).report,/邮箱拒绝登录/)
+})
+
+test('在工作台回复过的邮件之后按已回复处理，搜索可导出 CSV',async t=>{
+  let known
+  const {ws}=setup(t,box({search:async a=>{known=a.answered;return box().search(a)}}))
+  await pick(ws)
+  ws.change('task',task(SEND))
+  await drive(ws)
+  decide(ws)
+  await drive(ws)
+  ws.change('task',task(ACCEPT+'，导出 CSV'))
+  await drive(ws)
+  assert.deepEqual(known,[inquiry.id])
+  assert.deepEqual(view(ws).run.steps.map(s=>s.tool),['search_mail','save_drafts','export_csv'])
+  assert.match(ws.file(1,view(ws).id,2).content,/anna@dealer\.test/)
 })

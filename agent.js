@@ -45,8 +45,34 @@ export function requiredTools(title){
     for(const tool of ['read_mail','save_draft'])if(!tools.includes(tool))tools.push(tool)
     tools.push('send_reply')
   }
-  return tools
+  if(!searchesMail(request))return tools
+  // A search supplies its own messages. Sending stays a separate, one-message approval.
+  const drafts=tools.includes('save_draft')
+  return [...tools.filter(t=>!['check_inbox','read_mail','save_draft','send_reply'].includes(t)),'search_mail',...(drafts?['save_drafts']:[])]
 }
+const searchesMail=request=>/(?:查找|搜索|查询|搜一下|找出|找一下|找到|检索|筛选|列出|\bsearch\b|\bfind\b).{0,24}(?:邮件|来信|email)|(?:未回复?|没有?回复?|待回复).{0,10}(?:邮件|来信)|unanswered.{0,12}email/i.test(request)
+const count={一:1,两:2,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10,半:0.5}
+// Conditions the user states outright win over whatever a model proposes.
+export function searchTerms(title){
+  const request=instruction(title)
+  const terms={}
+  const unit='(\\d+|[一两二三四五六七八九十半])?\\s*个?\\s*(天|日|周|星期|礼拜|月)'
+  const range=request.match(new RegExp('(?:最近|近|过去|这|上)\\s*'+unit))||request.match(new RegExp(unit.replace(')?',')')+'(?:之?内|以来|来|里)'))
+  if(range){
+    const n=range[1]?Number(range[1])||count[range[1]]:1
+    terms.days=Math.min(90,Math.max(1,Math.ceil(n*({天:1,日:1,月:30}[range[2]]??7))))
+  }else if(/今天|今日/.test(request))terms.days=1
+  if(/未回复?|没有?回复?|待回复|unanswered/i.test(request))terms.unreplied=true
+  if(/客户|经销商|买家|customer|client/i.test(request))terms.customers=true
+  const query=request.match(/[「“"']([^」”"']{1,60})[」”"']/)?.[1]||request.match(/(?:关于|提到|包含)\s*([^，,。；;\s]{1,30}?)\s*的(?:所有)?(?:未回复|客户)*(?:邮件|来信)/)?.[1]
+  if(query)terms.query=query.trim()
+  return terms
+}
+// Read first, produce files next, act on the outside world last.
+const order=['project_info','search_mail','check_inbox','read_mail','task_stats','followup_date','save_draft','save_drafts','export_csv']
+const rank=tool=>tool==='send_reply'?99:order.includes(tool)?order.indexOf(tool):order.length
+const DELIVERABLES=['save_draft','save_drafts','export_csv']
+export const isDeliverable=tool=>DELIVERABLES.includes(tool)
 
 // The plan is a proposal. Only insert approved tools, never fabricate their output.
 export function completePlan(run){
@@ -54,8 +80,7 @@ export function completePlan(run){
   requireThat(run.steps.length+missing.length<=5,'PLAN_LIMIT')
   for(const tool of missing)run.steps.push({tool,title:registry.get(tool).label,label:registry.get(tool).label,added:true})
   if(!run.steps.some(s=>s.result)){
-    const order=Array.from(registry.keys())
-    run.steps.sort((a,b)=>order.indexOf(a.tool)-order.indexOf(b.tool))
+    run.steps.sort((a,b)=>rank(a.tool)-rank(b.tool))
   }
   return missing.length>0
 }
@@ -66,6 +91,7 @@ export const inlineMail=title=>title.match(/(?:邮件|正文|来信|摘要|总�
 export function hasDelivery(step){
   const file=step.file
   if(step.tool==='save_draft')return file?.name==='回复草稿.txt'&&/^主题：\S[^\n]*\n\n\S/.test(file.content)&&step.result.endsWith(file.content)
+  if(step.tool==='save_drafts')return step.result===NO_DRAFTS||file?.name==='批量回复草稿.txt'&&step.result.startsWith('已处理 ')&&!!file.content.trim()
   if(step.tool==='export_csv')return file?.name==='项目清单.csv'&&typeof file.content==='string'&&file.content.startsWith('\uFEFF"')&&file.content.includes('\r\n"')
   return true
 }
@@ -75,7 +101,7 @@ export function reviewDue(run,title){
   const done=run.steps.length-pending.length
   if(!done||pending.length<2||run.from||pending[0].retry||fixedArgs(pending[0].tool,title))return false
   if(run.reviews?.some(r=>r.done===done)||run.reviews?.length>=2)return false
-  const repairs=pending.filter(s=>['save_draft','export_csv'].includes(s.tool)).length
+  const repairs=pending.filter(s=>isDeliverable(s.tool)).length
   return run.calls+pending.filter(s=>!fixedArgs(s.tool,title)).length+repairs+2<=7
 }
 export function nextTool(run){
@@ -84,7 +110,7 @@ export function nextTool(run){
 }
 // A validated plan already authorizes these reads. Never ask the model to restate fixed inputs.
 export function fixedArgs(name,title){
-  if(['project_info','read_mail','task_stats'].includes(name)||externalTool(name))return {}
+  if(['project_info','read_mail','task_stats'].includes(name)||['check_inbox','send_reply'].includes(name))return {}
   if(name!=='followup_date')return
   const request=instruction(title)
   const days=[...request.matchAll(/(?<![\d.\-])(\d+)\s*(?:个)?(?:自然)?天/g)]
@@ -115,6 +141,8 @@ function exact(value,keys){
 function offlinePlan(task){
   const picks=[]
   const required=requiredTools(task)
+  if(required.includes('search_mail'))
+    return {steps:required.toSorted((a,b)=>rank(a)-rank(b)).map(tool=>({tool,title:registry.get(tool).label}))}
   if(required.includes('check_inbox')){
     picks.push('check_inbox')
     if(required.length===1)return {steps:[{tool:'check_inbox',title:registry.get('check_inbox').label}]}
@@ -128,17 +156,24 @@ function offlinePlan(task){
   if(!picks.length||!picks.some(k=>['read_mail','task_stats'].includes(k)))picks.unshift('project_info')
   return {steps:picks.map(tool=>({tool,title:registry.get(tool).label}))}
 }
-function offlineArgs(name,{project,task,mail:source,signature},run){
+const replySubject=subject=>(/^(?:re|回复)[:：]/i.test(subject)?subject:'Re: '+subject).slice(0,120)
+function offlineArgs(name,{project,task,mail:source,signature,mails},run){
+  if(name==='search_mail')return {days:7,unreplied:false,customers:false,query:'',...searchTerms(task.title)}
   const get=key=>run.steps.find(s=>s.tool===key)?.result
   const mail=get('read_mail')
   if(name==='followup_date')return fixedArgs(name,task.title)??{days:3}
   const demo=mail?.includes('产品演示')&&mail.includes('规格书')
-  if(name==='save_draft')return {subject:source?(/^re:/i.test(source.subject)?source.subject:'Re: '+source.subject).slice(0,120):demo?'确认产品演示时间及规格书需求':project.name+' · 后续安排',body:
+  if(name==='save_draft')return {subject:source?replySubject(source.subject):demo?'确认产品演示时间及规格书需求':project.name+' · 后续安排',body:
     '您好，\n\n感谢您的来信。'+(demo?
       '为方便安排产品演示，能否请您提供'+(mail.includes('下周')?'下周':'')+'两个合适的时间段，并注明时区？\n\n我们会在演示前将规格书发给您。如有希望重点了解的型号或参数，也请一并告知。':
       '我们已收到您关于「'+project.name+'」的需求，将整理相关资料。请问您方便在什么时间进一步沟通？')+
     '\n\n期待您的回复。'+(source&&signature?'\n\n'+signature:'')}
+  if(name==='save_drafts')return {drafts:(mails||[]).map((m,i)=>({n:i+1,subject:replySubject(m.subject),skip:'',
+    body:(/[\u4e00-\u9fff]/.test(m.subject+m.text)?'您好，\n\n感谢您的来信。我们已收到您关于「'+m.subject+'」的邮件，正在核实相关信息，确认后尽快答复您。':
+      'Hello,\n\nThank you for your email regarding "'+m.subject+'". We are checking the details and will get back to you shortly.')+(signature?'\n\n'+signature:'')}))}
   if(name==='export_csv'){
+    if(mails?.length)return {columns:['序号','来信时间','发件人','邮箱','主题','建议跟进日期'],
+      rows:mails.map((m,i)=>[String(i+1),m.date.slice(0,16).replace('T',' ')+' UTC',m.name||m.from,m.from,m.subject||'（无主题）',get('followup_date')?.slice(0,10)||''])}
     const date=get('followup_date')?.slice(0,10)
     if(date&&mail&&get('save_draft')){
       const rows=[
@@ -203,6 +238,31 @@ registerTool({name:'save_draft',label:'生成回复草稿',policy:'request',
     return {result:'回复草稿 · 未发送\n'+draft,file:{name:'回复草稿.txt',content:draft}}
   }
 })
+const NO_DRAFTS='没有符合条件的邮件，未生成草稿。'
+export const MAX_DRAFTS=8
+registerTool({name:'save_drafts',label:'批量生成回复草稿',policy:'request',
+  description:'为 search_mail 找到的每封邮件各写一份回复草稿，保存到一个本地文件，不会发出。',
+  properties:{drafts:{type:'array',maxItems:MAX_DRAFTS,items:fields({
+    n:{type:'integer',description:'邮件序号'},subject:string,body:string,
+    skip:{type:'string',description:'需要回复时填空字符串。确实不需要回复时写明原因，subject 和 body 填空字符串'}
+  })}},
+  execute:({drafts},{mails=[]})=>{
+    requireThat(Array.isArray(drafts)&&drafts.length===mails.length,'BAD_DRAFTS')
+    if(!mails.length)return {result:NO_DRAFTS}
+    const sorted=mails.map((_,i)=>drafts.find(d=>d?.n===i+1))
+    requireThat(sorted.every(d=>d&&['subject','body','skip'].every(k=>typeof d[k]==='string')),'BAD_DRAFTS')
+    const parts=sorted.map((d,i)=>{
+      const m=mails[i]
+      const head='【'+(i+1)+'】'+(m.name&&m.name!==m.from?m.name+' <'+m.from+'>':m.from)+' · '+m.subject
+      if(d.skip.trim())return head+'\n未起草：'+text(d.skip,200)
+      requireThat(d.subject.trim()&&!/[\r\n]/.test(d.subject.trim())&&d.body.trim(),'BAD_DRAFTS')
+      return head+'\n主题：'+text(d.subject,160)+'\n\n'+text(d.body,3000)
+    })
+    const written=sorted.filter(d=>!d.skip.trim()).length
+    return {result:'已处理 '+mails.length+' 封，起草 '+written+' 份，均未发送。需要发送时请逐封选中来信，再用“回复并发送”审批。\n\n'+parts.join('\n\n'),
+      file:{name:'批量回复草稿.txt',content:parts.join('\n\n――――――――――\n\n')}}
+  }
+})
 registerTool({name:'export_csv',label:'生成 CSV 表格',policy:'request',
   description:'根据前面得到的资料生成可下载表格。所有单元格必须是字符串，每行与列数一致。',
   properties:{
@@ -228,6 +288,7 @@ registerTool({name:'export_csv',label:'生成 CSV 表格',policy:'request',
 function invoke(name,args,context,run){
   const tool=registry.get(name)
   valid(tool)
+  if(name==='save_drafts')requireThat(args&&Object.keys(args).join()==='drafts','BAD_DRAFTS')
   const keys=Object.keys(tool.properties)
   if(name==='save_draft'||name==='export_csv'){
     valid(args&&typeof args==='object'&&!Array.isArray(args)&&Object.keys(args).every(k=>keys.includes(k)))
@@ -244,6 +305,7 @@ export function completeExternal(run,name,output){
   const step=run.steps.find(s=>!s.result)
   valid(step?.tool===name&&typeof output?.result==='string'&&output.result.trim())
   step.result=output.result
+  if(output.mails)step.mails=output.mails
   step.at=new Date().toISOString()
   return step
 }
@@ -275,13 +337,16 @@ export function advance(run,context,call,review=false){
     if(run.required){
       if(!run.required.includes('task_stats'))run.steps=run.steps.filter(s=>s.tool!=='task_stats')
       // Mail content may talk a model into sending. Only the user's instruction can.
+      // Batch drafts need search results, which also replace the single-message tools.
+      if(!run.steps.some(s=>s.tool==='search_mail'))run.steps=run.steps.filter(s=>s.tool!=='save_drafts')
+      if(run.required.includes('search_mail'))run.steps=run.steps.filter(s=>s.result||run.required.includes(s.tool)||!['read_mail','check_inbox','save_draft','save_drafts'].includes(s.tool))
       if(!run.required.includes('send_reply'))run.steps=run.steps.filter(s=>s.tool!=='send_reply')
       completePlan(run)
       valid(run.steps.length)
       if(review){
         const remaining=run.steps.slice(done.length)
         // Read and compute before generating either file; keep completed file indexes stable.
-        const output=s=>s.tool==='send_reply'?2:Number(['save_draft','export_csv'].includes(s.tool))
+        const output=s=>s.tool==='send_reply'?2:Number(isDeliverable(s.tool))
         remaining.sort((a,b)=>output(a)-output(b))
         run.steps=[...done,...remaining]
         const after=remaining.map(s=>s.tool)
@@ -312,6 +377,7 @@ export function localReport(run,task){
 }
 export function toolError(code){
   if(code==='PLAN_LIMIT')return '计划无法在 5 步内交付所有要求，请拆分任务。'
+  if(code==='BAD_DRAFTS')return '必须按序号为每封邮件各给一份草稿，包含单行主题和非空正文，不需要回复的写明原因。'
   if(code==='EMPTY_DRAFT')return '草稿必须包含单行主题和非空正文。'
   if(code==='EMPTY_CSV')return 'CSV 必须包含表头和非空数据行，每行与表头等宽，每格用字符串。'
   if(code==='CSV_DATE')return '请在 CSV 数据行中写入日期工具返回的跟进日期，格式为 YYYY-MM-DD。'
