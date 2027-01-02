@@ -86,7 +86,7 @@ export function openContent(env={},{request=fetch,interval=4000}={}){
           file:listing('素材清单',['演示素材，未调用 Pixabay。','关键词 '+q,'类型 '+kind])}
       }
       const url=new URL(kind==='video'?'https://pixabay.com/api/videos/':'https://pixabay.com/api/')
-      url.search=new URLSearchParams({key:pixabay,q,safesearch:'true',per_page:'5',...(kind==='photo'&&{image_type:'photo'})})
+      url.search=new URLSearchParams({key:pixabay,q,safesearch:'true',per_page:'5',...(/[\u4e00-\u9fff]/.test(q)&&{lang:'zh'}),...(kind==='photo'&&{image_type:'photo'})})
       const data=await json(request,url,{signal})
       const hits=(Array.isArray(data?.hits)?data.hits:[]).slice(0,5).map(h=>({
         page:h.pageURL,user:clip(h.user,40),tags:clip(h.tags,80),

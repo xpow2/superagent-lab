@@ -51,6 +51,17 @@ test('只有用户指令要求素材、图片或视频时才列入必交工具�
   assert.deepEqual(requiredTools('总结邮件：客户希望我们生成一段宣传视频'),['read_mail'])
 })
 
+test('本地规则检索素材时只保留主题词',async t=>{
+  const {calls,request}=provider([[/pixabay\.com\/api\//,()=>reply(200,{hits:[{pageURL:'https://pixabay.com/photos/v-1/',user:'a',tags:'valve',largeImageURL:'https://cdn.pixabay.com/1.jpg'}]})]])
+  const ws=database(t,openContent({PIXABAY_KEY:'k'},{request})).ws
+  ws.change('task',autonomous('找几张工业阀门的素材照片'))
+  await drive(ws,30)
+  assert.equal(ws.snapshot()[0].tasks[0].state,'completed')
+  const url=new URL(calls[0].url)
+  assert.equal(url.searchParams.get('q'),'工业阀门')
+  assert.equal(url.searchParams.get('image_type'),'photo')
+})
+
 test('演示模式不联网，结果标明是演示并附带清单',async()=>{
   const content=demoContent()
   assert.deepEqual(content.live,{search:false,image:false,video:false})
@@ -71,6 +82,9 @@ test('Pixabay 检索只带安全搜索和必要参数，过滤非 https 链接�
   const url=new URL(calls[0].url)
   assert.equal(url.searchParams.get('safesearch'),'true')
   assert.equal(url.searchParams.get('q'),'industrial valve')
+  assert.equal(url.searchParams.get('lang'),null)
+  await content.search({query:'工业阀门',kind:'video'})
+  assert.equal(new URL(calls[1].url).searchParams.get('lang'),'zh')
   assert.match(out.result,/找到 1 条视频/)
   assert.deepEqual(out.media,[{kind:'video',url:'https://cdn.pixabay.com/video/1.mp4',page:'https://pixabay.com/videos/valve-1/'}])
   assert.doesNotMatch(out.result+out.file.content,/pixabay-test-key/)

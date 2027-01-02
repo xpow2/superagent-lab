@@ -132,7 +132,11 @@ function offlineArgs(name,{project,task},run){
     // Local rules only restate the request. Connect a model for a written prompt.
     const subject=instruction(task.title).replace(/\s+/g,' ').trim()
     const topic=[project.name,project.goal,subject].filter(Boolean).map(part=>part.replace(/[。.\s]+$/,'')).join('。')
-    if(name==='search_assets')return {query:subject.slice(0,100),kind:/视频|video/i.test(subject)?'video':'photo'}
+    if(name==='search_assets'){
+      // Keep only the subject: drop request words so the library sees keywords.
+      const query=subject.replace(/帮我|帮忙|请|找一?下?|搜索?|查找|检索|挑选?|[几一]?[张个段些组套条]|一些|关于|相关|的|素材库?|图库|照片|图片|配图|视频|短片|stock|photos?|videos?|footage/gi,' ').replace(/[，,。；;、]+/g,' ').replace(/\s+/g,' ').trim()
+      return {query:(query||project.name).slice(0,100),kind:/视频|video/i.test(subject)?'video':'photo'}
+    }
     if(name==='generate_image')return {prompt:topic.slice(0,800),size:/竖|手机|portrait/i.test(subject)?'portrait':/横|banner|宽/i.test(subject)?'landscape':'square'}
     return {prompt:topic.slice(0,1200),aspect:/竖|抖音|手机|reels|shorts|9:16/i.test(subject)?'9:16':/方形|1:1/.test(subject)?'1:1':'16:9'}
   }
