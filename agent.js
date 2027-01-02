@@ -6,14 +6,19 @@ const string={type:'string'}
 const fields=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false})
 // Trusted server modules register handlers. Clients can only tighten a project's policy.
 const registry=new Map()
-export function registerTool({name,label,description,properties={},policy='ask',execute}){
+export function registerTool({name,label,description,properties={},policy='ask',external=false,execute}){
   valid(typeof name==='string'&&/^[a-z][a-z0-9_]{0,47}$/.test(name)&&!registry.has(name)&&!['plan_work','review_plan'].includes(name))
   valid(['allow','request','ask'].includes(policy)&&typeof execute==='function')
   valid(properties&&typeof properties==='object'&&!Array.isArray(properties))
-  registry.set(name,{name,label:text(label,64),description:text(description,500),properties:structuredClone(properties),policy,execute})
+  registry.set(name,{name,label:text(label,64),description:text(description,500),properties:structuredClone(properties),policy,external,execute})
 }
 export function catalog(){
   return Array.from(registry.values(),({name,label,description,policy})=>({name,label,description,policy}))
+}
+// External tools run outside the database transaction. See workspace.js.
+export function externalTool(name){
+  const entry=registry.get(name)
+  return entry?.external?entry:undefined
 }
 export function assessTool(name,required,override){
   const entry=registry.get(name)
@@ -26,7 +31,7 @@ const instruction=title=>title.split(/(?<=(?:邮件|正文|来信|摘要|总结)
 // Only the user's instruction can require outputs. Never interpret a quoted email as a task.
 export function requiredTools(title){
   const request=instruction(title).split(/[，,。；;\n]/)
-    .filter(part=>!/不要|不用|无需|不必|禁止|不需要|不(?:导出|生成|保存|起草)|\b(?:no|without|don't)\b/i.test(part)).join('，')
+    .filter(part=>!/不要|不用|无需|不必|禁止|不需要|不(?:导出|生成|保存|起草|发送|发出|查收)|暂不|先不|未发送|别发|\b(?:no|without|don't)\b/i.test(part)).join('，')
   const tools=[]
   if(/项目(?:名称|资料|目标|邮件)/.test(request))tools.push('project_info')
   if(/(?:总结|读取|分析|提取|整理|根据|查看|将).{0,12}(?:邮件|来信)|项目邮件|邮件摘要|summarize.{0,12}email/i.test(request))tools.push('read_mail')
@@ -34,6 +39,12 @@ export function requiredTools(title){
   if(/跟进日期|跟进时间|天\s*(?:以)?后.{0,6}跟进|follow.up date/i.test(request))tools.push('followup_date')
   if(/拟稿|(?:起草|草拟|拟写|撰写|写|生成|保存).{0,12}(?:回复|回信|复函|邮件|草稿|确认函)|回复草稿|draft.{0,12}(?:reply|email|response)/i.test(request))tools.push('save_draft')
   if(/(?:导出|生成|保存|制作|整理成|输出|下载|export|create).{0,18}(?:csv|表格|清单|跟进表)|csv\s*(?:跟进)?清单/i.test(request))tools.push('export_csv')
+  if(/(?:查收|检查|查看|刷新|看看).{0,8}(?:邮箱|收件箱|新邮件)|查收.{0,4}(?:邮件|来信)|谁回了?信/.test(request))tools.push('check_inbox')
+  if(/(?:发送|发出|寄出)(?!的|来).{0,10}(?:回复|回信|邮件|草稿|客户|对方)|(?:回复|回信|草稿).{0,10}(?:发送|发出|寄出|发给(?!我))(?!的)|\bsend\b.{0,12}(?:reply|email)/i.test(request)){
+    // A reply always needs its source message and a draft to approve.
+    for(const tool of ['read_mail','save_draft'])if(!tools.includes(tool))tools.push(tool)
+    tools.push('send_reply')
+  }
   return tools
 }
 
@@ -48,6 +59,9 @@ export function completePlan(run){
   }
   return missing.length>0
 }
+
+// Text supplied in the instruction always wins over a selected message.
+export const inlineMail=title=>title.match(/(?:邮件|正文|来信|摘要|总结)[：:]\s*([\s\S]+)/)?.[1]?.trim()
 
 export function hasDelivery(step){
   const file=step.file
@@ -70,7 +84,7 @@ export function nextTool(run){
 }
 // A validated plan already authorizes these reads. Never ask the model to restate fixed inputs.
 export function fixedArgs(name,title){
-  if(['project_info','read_mail','task_stats'].includes(name))return {}
+  if(['project_info','read_mail','task_stats'].includes(name)||externalTool(name))return {}
   if(name!=='followup_date')return
   const request=instruction(title)
   const days=[...request.matchAll(/(?<![\d.\-])(\d+)\s*(?:个)?(?:自然)?天/g)]
@@ -100,24 +114,30 @@ function exact(value,keys){
 }
 function offlinePlan(task){
   const picks=[]
-  if(/邮件|摘要|回信|总结/.test(task))picks.push('read_mail')
+  const required=requiredTools(task)
+  if(required.includes('check_inbox')){
+    picks.push('check_inbox')
+    if(required.length===1)return {steps:[{tool:'check_inbox',title:registry.get('check_inbox').label}]}
+  }
+  if(/邮件|摘要|回信|总结/.test(task)||required.includes('read_mail'))picks.push('read_mail')
   if(/周报|进度|进展|汇报|统计/.test(task))picks.push('task_stats')
   if(/跟进|提醒|天后|日期/.test(task))picks.push('followup_date')
-  if(/起草|草稿|回信|回复|写.{0,6}(?:邮件|信)/.test(task))picks.push('save_draft')
+  if(/起草|草稿|回信|回复|写.{0,6}(?:邮件|信)/.test(task)||required.includes('save_draft'))picks.push('save_draft')
   if(/表格|清单|csv|excel|导出/i.test(task))picks.push('export_csv')
+  if(required.includes('send_reply'))picks.push('send_reply')
   if(!picks.length||!picks.some(k=>['read_mail','task_stats'].includes(k)))picks.unshift('project_info')
   return {steps:picks.map(tool=>({tool,title:registry.get(tool).label}))}
 }
-function offlineArgs(name,{project,task},run){
+function offlineArgs(name,{project,task,mail:source,signature},run){
   const get=key=>run.steps.find(s=>s.tool===key)?.result
   const mail=get('read_mail')
   if(name==='followup_date')return fixedArgs(name,task.title)??{days:3}
   const demo=mail?.includes('产品演示')&&mail.includes('规格书')
-  if(name==='save_draft')return {subject:demo?'确认产品演示时间及规格书需求':project.name+' · 后续安排',body:
+  if(name==='save_draft')return {subject:source?(/^re:/i.test(source.subject)?source.subject:'Re: '+source.subject).slice(0,120):demo?'确认产品演示时间及规格书需求':project.name+' · 后续安排',body:
     '您好，\n\n感谢您的来信。'+(demo?
       '为方便安排产品演示，能否请您提供'+(mail.includes('下周')?'下周':'')+'两个合适的时间段，并注明时区？\n\n我们会在演示前将规格书发给您。如有希望重点了解的型号或参数，也请一并告知。':
       '我们已收到您关于「'+project.name+'」的需求，将整理相关资料。请问您方便在什么时间进一步沟通？')+
-    '\n\n期待您的回复。'}
+    '\n\n期待您的回复。'+(source&&signature?'\n\n'+signature:'')}
   if(name==='export_csv'){
     const date=get('followup_date')?.slice(0,10)
     if(date&&mail&&get('save_draft')){
@@ -145,14 +165,16 @@ registerTool({name:'project_info',label:'读取项目资料',policy:'allow',
   }
 })
 registerTool({name:'read_mail',label:'提取邮件要点',policy:'request',
-  description:'读取任务中的邮件正文或本项目的演示邮件，不访问真实邮箱。',
-  execute:(_,{task,project})=>{
-    const inline=task.title.match(/(?:邮件|正文|来信|摘要|总结)[：:]\s*([\s\S]+)/)?.[1]?.trim()
-    const mail=inline||project.sample
+  description:'读取任务中的邮件正文、用户为本项目选中的邮件或演示邮件。',
+  execute:(_,{task,project,mail:source})=>{
+    const inline=inlineMail(task.title)
+    const mail=inline||source?.text||project.sample
     requireThat(mail,'NO_MAIL')
-    const excerpts=mail.split(/[\n。！？；]+/).map(s=>s.trim()).filter(Boolean).slice(0,5)
+    const excerpts=mail.split(/[\n。！？；]+/).map(s=>s.trim()).filter(Boolean).slice(0,source&&!inline?20:5)
     requireThat(excerpts.length,'NO_MAIL')
-    return {result:(inline?'输入内容摘录':'样例邮件摘要')+'\n'+excerpts.map(s=>'• '+s).join('\n')}
+    const head=inline?'输入内容摘录':source?'选中邮件 · '+source.from+' · '+source.subject+
+      (source.attachments?.length?'\n附件 '+source.attachments.join('、')+'（未读取内容）':''):'样例邮件摘要'
+    return {result:head+'\n'+excerpts.map(s=>'• '+s).join('\n')}
   }
 })
 registerTool({name:'task_stats',label:'统计项目进度',policy:'request',
@@ -217,6 +239,15 @@ function invoke(name,args,context,run){
   return output
 }
 
+// Record the outcome of an external tool on the step that requested it.
+export function completeExternal(run,name,output){
+  const step=run.steps.find(s=>!s.result)
+  valid(step?.tool===name&&typeof output?.result==='string'&&output.result.trim())
+  step.result=output.result
+  step.at=new Date().toISOString()
+  return step
+}
+
 // A turn advances just one step. Only DS Core's current ticket supplies project identity.
 export function advance(run,context,call,review=false){
   const name=review?'review_plan':nextTool(run)
@@ -243,12 +274,14 @@ export function advance(run,context,call,review=false){
     run.steps=[...done,...pending]
     if(run.required){
       if(!run.required.includes('task_stats'))run.steps=run.steps.filter(s=>s.tool!=='task_stats')
+      // Mail content may talk a model into sending. Only the user's instruction can.
+      if(!run.required.includes('send_reply'))run.steps=run.steps.filter(s=>s.tool!=='send_reply')
       completePlan(run)
       valid(run.steps.length)
       if(review){
         const remaining=run.steps.slice(done.length)
         // Read and compute before generating either file; keep completed file indexes stable.
-        const output=s=>Number(['save_draft','export_csv'].includes(s.tool))
+        const output=s=>s.tool==='send_reply'?2:Number(['save_draft','export_csv'].includes(s.tool))
         remaining.sort((a,b)=>output(a)-output(b))
         run.steps=[...done,...remaining]
         const after=remaining.map(s=>s.tool)
@@ -270,7 +303,7 @@ export function localReport(run,task){
   if(run.steps.length===1&&run.steps[0].tool==='project_info'&&!/项目资料|项目目标|项目名称|项目信息|介绍项目|查看项目/.test(task.title))
     return {state:'failed',summary:'已读取项目资料。本地规则无法完成这项自由文本任务，请连接 DeepSeek 后重新提交。'}
   const results=run.steps.map(s=>{
-    if(s.tool==='save_draft'&&run.steps.length>1)return '回复草稿已生成，未发送。'
+    if(s.tool==='save_draft'&&run.steps.length>1)return run.steps.some(x=>x.tool==='send_reply')?'回复草稿已生成。':'回复草稿已生成，未发送。'
     if(s.tool==='export_csv')return '跟进清单已生成（'+s.result.split(' · ')[0]+'）。'
     if(s.tool==='followup_date')return '建议跟进日期 '+s.result
     return s.result
@@ -282,5 +315,5 @@ export function toolError(code){
   if(code==='EMPTY_DRAFT')return '草稿必须包含单行主题和非空正文。'
   if(code==='EMPTY_CSV')return 'CSV 必须包含表头和非空数据行，每行与表头等宽，每格用字符串。'
   if(code==='CSV_DATE')return '请在 CSV 数据行中写入日期工具返回的跟进日期，格式为 YYYY-MM-DD。'
-  return code==='NO_MAIL'?'没有可用的演示邮件。请在任务中用“邮件：”附上正文。':'工具名称、步骤或参数不符合要求，任务已停止。'
+  return code==='NO_MAIL'?'没有可用的邮件。请先在收件箱选中一封，或在任务中用“邮件：”附上正文。':'工具名称、步骤或参数不符合要求，任务已停止。'
 }

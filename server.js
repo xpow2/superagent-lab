@@ -65,6 +65,8 @@ export async function serve(workspace,port=4173,modelRequest){
       }
       const settings=action.match(/^tools\/(\d+)$/)
       if(req.method==='GET'&&settings)return json(200,workspace.tools(Number(settings[1])))
+      const inbox=action.match(/^inbox\/(\d+)$/)
+      if(req.method==='GET'&&inbox)return json(200,await workspace.inbox(Number(inbox[1])))
       const artifact=action.match(/^file\/(\d+)\/([a-f0-9-]{1,80})\/([0-4])$/)
       if(req.method==='GET'&&artifact){
         const {name,content}=workspace.file(Number(artifact[1]),artifact[2],Number(artifact[3]))
@@ -100,6 +102,7 @@ export async function serve(workspace,port=4173,modelRequest){
       if(err.code==='DENIED')return json(403,{error:err.code})
       if(['INVALID_INPUT','SECRET_INPUT'].includes(err.code))return json(400,{error:err.code})
       if(['NAME_TAKEN','PAUSED','CONFLICT','MODEL_OFFLINE'].includes(err.code))return json(409,{error:err.code})
+      if(err.code==='MAIL_ERROR')return json(502,{error:err.code,message:err.message})
       console.error(err.message)
       json(500,{error:'LOCAL_ERROR'})
     }

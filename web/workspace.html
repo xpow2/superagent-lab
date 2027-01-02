@@ -44,10 +44,13 @@
           <div id="chat" role="log" aria-label="任务对话"></div>
           <div class="controls">
             <div id="quick">
+              <button data-inbox><i data-icon="mail"></i>收件箱</button>
               <button data-quick="帮我总结项目邮件"><i data-icon="mail"></i>邮件摘要</button>
               <button data-quick="根据项目邮件起草一封回复"><i data-icon="pen"></i>起草回复</button>
+              <button data-sendreply><i data-icon="send"></i>回复并发送（需审批）</button>
               <button data-quick="生成一份项目周报"><i data-icon="chart"></i>项目周报</button>
             </div>
+            <div id="pickedMail" hidden><i data-icon="mail"></i><span id="pickedText" class="cut"></span><button class="iconBtn" data-unpick aria-label="取消选中邮件" title="取消选中"><i data-icon="close"></i></button></div>
             <form id="compose">
               <textarea id="message" aria-label="输入任务" placeholder="输入任务，交给当前 Worker…" maxlength="600" rows="2"></textarea>
               <div class="sendRow">
@@ -106,6 +109,12 @@
     <p id="policyNote">权限仅控制本项目的工具调用。提交给模型的任务文字、项目名和目标不受此设置影响。</p>
     <div class="actions"><button type="button" data-close>取消</button><button class="primary" id="saveTools">保存权限</button></div>
   </form>
+</dialog>
+<dialog id="inboxDialog" aria-labelledby="inboxTitle">
+  <div class="modalTitle"><h2 id="inboxTitle">收件箱</h2><button type="button" class="iconBtn" data-close aria-label="关闭"><i data-icon="close"></i></button></div>
+  <p id="inboxScope"></p>
+  <div id="inboxList"></div>
+  <p class="notice">只读查看，不改变未读状态。选中的邮件只用于当前项目的新任务。</p>
 </dialog>
 <dialog id="info" aria-labelledby="infoTitle">
   <div class="modalTitle"><h2 id="infoTitle"></h2><button class="iconBtn" data-close aria-label="关闭"><i data-icon="close"></i></button></div>

@@ -29,7 +29,7 @@ const bot=`<svg class="bot" aria-hidden="true" viewBox="0 0 40 40">
  <rect x="11" y="16" width="18" height="11" rx="5.5" fill="white"/>
  <path d="M16 20v3m8-3v3" stroke="var(--dark)" stroke-width="2.6" stroke-linecap="round"/>
 </svg>`
-const escape=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const escape=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const color=p=>'c'+((p.worker-1)%3)
 const label=p=>'Worker '+String(p.worker).padStart(2,'0')
 const stateNames={running:'执行中',pending:'排队中',completed:'已完成',stopped:'已停止',paused:'已暂停',idle:'空闲',failed:'失败',approval:'待审批'}
@@ -81,7 +81,7 @@ function info(title,body){
 }
 function setAuto(on){
   $('autoMode').setAttribute('aria-pressed',String(on))
-  $('modelHint').textContent=model==='local'?(on?'本地工具 · 不发送邮件':'本地规则 · 不发送邮件'):(on?'DeepSeek · 最多 7 次调用':'DeepSeek · 单次回答')
+  $('modelHint').textContent=model==='local'?(on?'本地工具 · 发信需审批':'本地规则 · 不发送邮件'):(on?'DeepSeek · 最多 7 次调用':'DeepSeek · 单次回答')
 }
 const isAuto=()=>$('autoMode').getAttribute('aria-pressed')==='true'
 $('autoMode').onclick=()=>setAuto(!isAuto())
@@ -105,9 +105,10 @@ function approvalBox(t){
   const step=t.run.steps.find(s=>s.tool===a.tool)
   return `<div class="approvalBox" role="group" aria-label="工具审批">
     <strong>${icon('shield')}等待审批 · ${escape(step.label)}</strong>
+    ${a.mail?`<dl class="mailPreview"><dt>发件账号</dt><dd>${escape(a.mail.from)}${a.mail.live?'':'（演示，不会真的发出）'}</dd><dt>收件人</dt><dd>${escape(a.mail.to)}</dd><dt>主题</dt><dd>${escape(a.mail.subject)}</dd><dt>正文</dt><dd class="mailBody">${escape(a.mail.body)}</dd></dl>`:''}
     <p>${escape(a.description)} 本次授权只对当前工单的这一次操作有效。</p>
     <div><button class="secondary" data-decision="reject" data-id="${t.id}" data-approval="${a.id}">拒绝并停止</button>
-    <button class="primary" data-decision="allow" data-id="${t.id}" data-approval="${a.id}">允许一次</button></div></div>`
+    <button class="primary" data-decision="allow" data-id="${t.id}" data-approval="${a.id}">${a.mail?'批准并发送':'允许一次'}</button></div></div>`
 }
 function steps(t,paused){
   const {steps:items,calls}=t.run
@@ -133,9 +134,10 @@ function steps(t,paused){
     <button class="planDetail" data-task="${t.id}">${calls?'模型已调用 '+calls+' 次 · ':''}查看任务详情 ${icon('right')}</button>
   </div>`
 }
+const sendStates={sending:'正在提交',checking:'正在核对',done:'已完成',failed:'失败',unknown:'待核对，未自动重发'}
 function taskSteps(t){
   if(!t.run)return ''
-  return (t.run.from?'\n\n沿用前 '+t.run.reused+' 步 · 原工单 '+t.run.from:'')+'\n\n执行步骤 · '+provider(t)+(t.run.calls?' · '+t.run.calls+' 次调用':'')+'\n'+
+  return (t.outgoing?'\n\n外发记录 · '+sendStates[t.outgoing.state]+'\n收件人 '+t.outgoing.to+'\n主题 '+t.outgoing.subject+(t.outgoing.detail?'\n'+t.outgoing.detail:''):'')+(t.run.from?'\n\n沿用前 '+t.run.reused+' 步 · 原工单 '+t.run.from:'')+'\n\n执行步骤 · '+provider(t)+(t.run.calls?' · '+t.run.calls+' 次调用':'')+'\n'+
     t.run.steps.map((s,i)=>(i+1)+'. '+s.title+'（'+s.label+'）'+(s.added?' · 自动补齐':'')+
       (s.retry?'\n自动补做原因 · '+s.retry:'')+'\n'+(s.result||'未完成')).join('\n\n')+
     (t.run.reviews||[]).map(r=>'\n\n动态复核 · 第 '+r.done+' 步后\n原计划 '+r.before.join(' → ')+'\n新计划 '+(r.after.join(' → ')||'进入验收')).join('')+
@@ -187,13 +189,15 @@ function panels(p){
     timeline.dataset.content=body
     timeline.scrollTop=0
   }
+  $('pickedMail').hidden=!p.mail
+  if(p.mail)$('pickedText').textContent='已选邮件 · '+(p.mail.name||p.mail.from)+' · '+p.mail.subject
   $('message').placeholder=p.paused?'恢复 Worker 后可分配新任务':'给 '+label(p)+' 分配任务…'
   $('message').disabled=!!p.paused
   controls()
 }
 function controls(){
   $('send').disabled=busy||!$('message').value.trim()||!!current()?.paused
-  document.querySelectorAll('[data-quick]').forEach(b=>b.disabled=busy||!!current()?.paused)
+  document.querySelectorAll('[data-quick],[data-sendreply]').forEach(b=>b.disabled=busy||!!current()?.paused)
 }
 const stopButton=t=>`<button class="secondary" data-stop="${t.id}">停止任务</button>`
 function render(){
@@ -355,9 +359,24 @@ $('details').onclick=()=>{
   const p=current()
   info(p.name,[label(p)+' · '+stateNames[state(p)],'项目目标\n'+(p.goal||'尚未填写'),'演示邮件\n'+(p.sample||'暂无。开启自主执行后，可用“邮件：”附上正文。'),'创建于 '+new Date(p.created).toLocaleString()].join('\n\n'))
 }
-$('connection').onclick=$('guide').onclick=()=>info('使用指南','每个项目绑定一位 Worker。输入任务按 Enter 提交，Shift + Enter 换行。\n\n点“试试多步任务”填入示例，确认后发送。也可打开输入框下方的“自主执行”，输入“总结邮件，起草回复，计算 3 天后的跟进日期并导出 CSV”。点击执行步骤查看结果，已完成的文件可从任务详情下载。\n\n本地模式按关键词选择工具。连接 DeepSeek 后默认单次回答，打开“自主执行”可由模型拆解任务并使用最多 5 个工具，每项最多 7 次模型调用。新工单不引用历史问答。Worker 会核对实际附件，自动补齐缺少的步骤。每个文件最多补做一次，计入 7 次上限。关闭开关恢复单次回答。\n\n暂停后不会发起下一轮调用，已经发出的请求可能继续计费。停止任务会取消本机等待，不自动重试。\n\n工作台不访问真实邮箱、不发送邮件、不联网搜索、不创建提醒。历史保存在本机演示工作区，请勿输入密钥或敏感客户资料。')
+$('connection').onclick=$('guide').onclick=()=>info('使用指南','每个项目绑定一位 Worker。输入任务按 Enter 提交，Shift + Enter 换行。\n\n点“试试多步任务”填入示例，确认后发送。也可打开输入框下方的“自主执行”，输入“总结邮件，起草回复，计算 3 天后的跟进日期并导出 CSV”。点击执行步骤查看结果，已完成的文件可从任务详情下载。\n\n本地模式按关键词选择工具。连接 DeepSeek 后默认单次回答，打开“自主执行”可由模型拆解任务并使用最多 5 个工具，每项最多 7 次模型调用。新工单不引用历史问答。Worker 会核对实际附件，自动补齐缺少的步骤。每个文件最多补做一次，计入 7 次上限。关闭开关恢复单次回答。\n\n暂停后不会发起下一轮调用，已经发出的请求可能继续计费。停止任务会取消本机等待，不自动重试。\n\n在“收件箱”选中一封来信后，邮件摘要和回复都以它为准。发送回复时会先展示账号、收件人、主题和完整正文，批准后才会发出。没有配置邮箱时使用合成邮件，不会真的发信。连接 DeepSeek 后，选中邮件的正文会随任务发送给模型。\n\n工作台不联网搜索、不创建提醒。历史保存在本机演示工作区，请勿输入密钥或敏感客户资料。')
 $('toggle').onclick=()=>document.body.classList.toggle(matchMedia('(max-width:960px)').matches?'expanded':'collapsed')
 $('shade').onclick=()=>document.body.classList.remove('expanded')
+let inboxLoad=0
+async function showInbox(){
+  const p=current(),load=++inboxLoad
+  $('inboxScope').textContent='正在读取邮箱…'
+  $('inboxList').replaceChildren()
+  if(!$('inboxDialog').open)$('inboxDialog').showModal()
+  try{
+    const box=await api('/workspace/inbox/'+p.worker)
+    if(load!==inboxLoad)return
+    $('inboxScope').textContent=box.project?'邮箱只授权给项目「'+box.project+'」使用。':p.name+' · '+box.account+' · '+box.label+' · 最近 72 小时 '+box.messages.length+' 封'
+    $('inboxList').innerHTML=box.messages.map(m=>`<button type="button" class="mailRow ${p.mail?.ref===m.ref?'chosen':''}" data-pick="${m.ref}" data-worker="${p.worker}">
+      <span><b class="cut">${escape(m.name||m.from)}</b><time>${new Date(m.date).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}</time></span>
+      <strong>${escape(m.subject)}</strong><small>${m.repliesTo?'对方回复了我们 · ':''}${m.attachments.length?'附件 '+escape(m.attachments.join('、'))+' · ':''}${escape(m.excerpt)}</small></button>`).join('')||(box.project?'':'<p class="empty">没有新邮件</p>')
+  }catch(e){if(load===inboxLoad)$('inboxScope').textContent=e.message}
+}
 async function showTools(){
   const p=current()
   const locked=p.tasks.some(active)
@@ -390,6 +409,9 @@ document.addEventListener('click',async e=>{
   if('close' in d)b.closest('dialog').close()
   if(!items.length)return
   if('tools' in d)return showTools()
+  if('inbox' in d)return showInbox()
+  if('unpick' in d)return act('pick',{worker:selected,ref:null})
+  if(d.pick)return act('pick',{worker:Number(d.worker),ref:d.pick},()=>{$('inboxDialog').close();toast('已选中邮件，新任务以它为准')})
   if(d.decision){
     const t=taskById(d.id)
     if($('info').open)$('info').close()
@@ -408,6 +430,11 @@ document.addEventListener('click',async e=>{
   if(d.pause){
     const p=items.find(q=>q.worker===Number(d.pause))
     act('pause',{worker:p.worker,paused:!p.paused},()=>toast(label(p)+(p.paused?' 已恢复':' 已暂停')))
+  }
+  if('sendreply' in d){
+    if(!current().mail)return showInbox()
+    setAuto(true)
+    send('读取邮件，起草回复，审批后发送回复')
   }
   if(d.quick)send(d.quick)
   if(d.resume){

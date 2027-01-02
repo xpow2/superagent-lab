@@ -234,3 +234,20 @@ label input,#create textarea{display:block;border-radius:9px;border:1px solid #d
 .eventTitle{margin:17px 0 12px;border-top:1px solid var(--line);padding-top:13px}
 @media(max-width:730px){.activity.panel{max-height:475px}#modelHint{font-size:11px;margin-left:6px}#autoMode{padding:5px 6px;gap:4px}}
 @media(max-width:390px){#autoMode .icon{display:none}#modelHint{max-width:130px}}
+
+#inboxScope{font-size:13px;color:#596883}
+#inboxList{max-height:52vh;overflow:auto;display:grid;gap:8px;margin-top:12px}
+.mailRow{display:block;text-align:left;width:100%;padding:12px;border:1px solid #e0e6f0;border-radius:10px;font-size:13px;line-height:1.5;white-space:normal}
+.mailRow:hover,.mailRow.chosen{border-color:#8fabff;background:#f6f9ff}
+.mailRow span{display:flex;justify-content:space-between;gap:10px}
+.mailRow time{flex:none;color:#596883;font-size:12px}
+.mailRow strong,.mailRow small{display:block;overflow-wrap:anywhere}
+.mailRow small{color:#596883;font-size:12px;margin-top:3px}
+#pickedMail{display:flex;align-items:center;gap:7px;font-size:12px;color:#3156ce;background:#f3f6ff;border-radius:8px;padding:4px 6px 4px 10px;margin-bottom:8px}
+#pickedMail[hidden]{display:none}
+#pickedMail .icon{width:15px;height:15px}
+#pickedText{flex:1;min-width:0}
+.mailPreview{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 10px;margin:10px 0;padding:10px;background:#fff;border-radius:8px;font-size:12px;color:#3c4659;line-height:1.55}
+.mailPreview dt{color:#7b6a48}
+.mailPreview dd{margin:0;overflow-wrap:anywhere}
+.mailBody{white-space:pre-wrap;max-height:220px;overflow:auto}

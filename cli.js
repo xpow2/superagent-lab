@@ -1,6 +1,7 @@
 import {existsSync,readFileSync,writeFileSync,mkdirSync} from 'node:fs'
 import {join} from 'node:path'
 import {execFileSync} from 'node:child_process'
+import {parseEnv} from 'node:util'
 import {setTimeout as wait} from 'node:timers/promises'
 import {serve} from './server.js'
 
@@ -39,11 +40,15 @@ if(command==='stop'){
       execFileSync('icacls.exe',[local,'/inheritance:r','/grant:r','*'+sid+':(OI)(CI)F','*S-1-5-18:(OI)(CI)F'],{windowsHide:true})
     }
   }
-  const workspace=openWorkspace(join(local,'projects.sqlite'))
+  const {openMailbox}=await import('./mail.js')
+  const settings=join(import.meta.dirname,'.env.mail')
+  const mailbox=await openMailbox(existsSync(settings)?parseEnv(readFileSync(settings,'utf8')):{},join(local,'mail'))
+  const workspace=openWorkspace(join(local,'projects.sqlite'),{mailbox})
   let server,timer
   try{
     server=await serve(workspace)
     writeFileSync(marker,String(process.pid))
+    console.log('邮箱 '+mailbox.label+' · '+mailbox.account+(mailbox.project?' · 仅限项目「'+mailbox.project+'」':''))
     console.log('x² SuperAgent http://127.0.0.1:4173  |  Ctrl+C 结束演示')
     const shutdown=()=>{clearInterval(timer);server.close()}
     timer=setInterval(()=>{
